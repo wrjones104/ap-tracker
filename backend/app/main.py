@@ -1,11 +1,9 @@
 import requests
-import re
-import os
 from flask import Blueprint, render_template, session, url_for, redirect, request, current_app
-from . import Session
+from . import Session, changelog
+from .api_public import get_public_stats_data
 from .models import User
-
-from .utils import get_app_version, get_server_version, get_android_version
+from .services.retention_service import get_retention_days
 
 bp = Blueprint('main', __name__)
 
@@ -16,13 +14,20 @@ def privacy_policy():
 
 @bp.route('/')
 def index():
-    server_version = f"v{get_server_version()}"
-    app_version = f"v{get_android_version()}"
+    changelog_data = changelog.enrich()
+    server_version = f"v{changelog_data['server_latest_version']}"
+    app_version = f"v{changelog_data['app_latest_version']}"
+    whats_new_releases = changelog_data.get('releases', [])[:5]
+    stats = get_public_stats_data()
+    window_days = stats['window_days'] if stats else get_retention_days()
     return render_template(
         'index.html',
         version=server_version,
         server_version=server_version,
-        app_version=app_version
+        app_version=app_version,
+        stats=stats,
+        window_days=window_days,
+        whats_new_releases=whats_new_releases,
     )
 
 

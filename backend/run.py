@@ -4,6 +4,7 @@ from threading import Thread
 from waitress import serve
 
 from app import create_app
+from app.api_public import warm_public_stats
 from app.poller import run_poller, close_aiohttp_session
 
 # See run_api_only.py: Waitress's default of 4 threads caps concurrent requests well
@@ -14,6 +15,7 @@ if __name__ == "__main__":
     print("[MAIN] AP Tracker Service starting...")
 
     app = create_app()
+    warm_public_stats()
 
     api_thread = Thread(
         target=lambda: serve(app, host='0.0.0.0', port=5000, threads=WAITRESS_THREADS),
