@@ -3,7 +3,6 @@ import sys
 import threading
 import unittest
 from datetime import datetime, timedelta
-from types import SimpleNamespace
 from unittest.mock import patch
 
 TEST_DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'test_public_stats.db'))
@@ -27,7 +26,6 @@ from app.models import (
 RECENT_DAYS = 10
 STALE_DAYS = 120
 BULK_NOTIFICATION_COUNT = 1005
-PG_ESTIMATED_NOTIFICATIONS = 42123
 
 FIXTURE_CHANGELOG = {
     'latest_version': '1.18.0',
@@ -152,6 +150,12 @@ class TestPublicStats(unittest.TestCase):
             item_id=99, location_id=999, item_index=0,
             timestamp=stale,
         ))
+        # Retention never purges un-indexed legacy rows, so the count must filter on age.
+        self.session.add(NotifiedItem(
+            room_id=room_stale.room_id, receiving_slot_id=1, sending_slot_id=2,
+            item_id=98, location_id=998, item_index=None,
+            timestamp=stale,
+        ))
         self.session.add(NotifiedHint(
             room_id=room_remote.room_id, item_owner_id=1, location_owner_id=2,
             item_id=5, location_id=50, timestamp=recent, updated_at=recent,
@@ -177,34 +181,6 @@ class TestPublicStats(unittest.TestCase):
             'active_games_24h': 1,
             'total_notifications': 3,
         })
-
-    def test_postgresql_dialect_uses_live_tuple_catalog_estimate(self):
-        now = datetime.utcnow()
-        self._add_user('u-pg', last_activity=now)
-        self._add_room('room-pg', last_poll=now)
-        self.session.commit()
-
-        real_session = Session()
-        fake_bind = SimpleNamespace(dialect=SimpleNamespace(name='postgresql'))
-
-        class PostgresSessionProxy:
-            def execute(self, stmt, *args, **kwargs):
-                if stmt is api_public._PG_LIVE_NOTIFICATIONS_SQL:
-                    return SimpleNamespace(scalar=lambda: PG_ESTIMATED_NOTIFICATIONS)
-                return real_session.execute(stmt, *args, **kwargs)
-
-            def get_bind(self):
-                return fake_bind
-
-        proxy_factory = lambda: PostgresSessionProxy()
-        proxy_factory.remove = Session.remove
-
-        with patch('app.api_public.Session', proxy_factory):
-            data = api_public._compute_public_stats()
-
-        self.assertEqual(data['total_users'], 1)
-        self.assertEqual(data['total_rooms'], 1)
-        self.assertEqual(data['total_notifications'], PG_ESTIMATED_NOTIFICATIONS)
 
     def test_stale_while_revalidate_serves_stale_without_blocking(self):
         now = datetime.utcnow()
@@ -255,6 +231,7 @@ class TestPublicStats(unittest.TestCase):
             for i in range(BULK_NOTIFICATION_COUNT)
         ])
         self.session.commit()
+        api_public.get_public_stats_data()
 
         with patch('app.changelog.enrich', return_value=FIXTURE_CHANGELOG):
             response = self.client.get('/')
@@ -278,6 +255,72 @@ class TestPublicStats(unittest.TestCase):
         self.assertNotIn('id="stat-notifs">...<', html)
         self.assertNotIn("fetch('/api/public/stats')", html)
         self.assertNotIn("fetch('/api/whats_new", html)
+
+
+    def _assert_index_shows_fallback(self, response):
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('id="stat-users">...<', html)
+        self.assertIn("fetch('/api/public/stats')", html)
+
+    def test_cold_index_renders_fallback_without_waiting_on_the_query(self):
+        self._add_user('u-cold', last_activity=datetime.utcnow())
+        self.session.commit()
+
+        original_compute = api_public._compute_public_stats
+        started = threading.Event()
+        release = threading.Event()
+
+        def gated_compute():
+            started.set()
+            release.wait(timeout=5)
+            return original_compute()
+
+        with (
+            patch('app.api_public._compute_public_stats', side_effect=gated_compute) as compute,
+            patch('app.changelog.enrich', return_value=FIXTURE_CHANGELOG),
+        ):
+            first = self.client.get('/')
+            second = self.client.get('/')
+            self.assertTrue(started.wait(timeout=2), 'background refresh did not start')
+            self._assert_index_shows_fallback(first)
+            self._assert_index_shows_fallback(second)
+            release.set()
+            stats_resp = self.client.get('/api/public/stats')
+
+        self.assertEqual(compute.call_count, 1)
+        self.assertEqual(stats_resp.status_code, 200)
+        self.assertEqual(stats_resp.get_json()['total_users'], 1)
+
+    def test_cold_failure_backs_off_instead_of_retrying_per_request(self):
+        with (
+            patch('app.api_public._compute_public_stats', side_effect=RuntimeError('db down')) as compute,
+            patch('app.changelog.enrich', return_value=FIXTURE_CHANGELOG),
+        ):
+            first_stats = self.client.get('/api/public/stats')
+            index_resp = self.client.get('/')
+            second_stats = self.client.get('/api/public/stats')
+
+        self.assertEqual(first_stats.status_code, 500)
+        self.assertEqual(second_stats.status_code, 500)
+        self._assert_index_shows_fallback(index_resp)
+        self.assertEqual(compute.call_count, 1)
+
+    def test_refresh_failure_keeps_serving_stale_stats_and_backs_off(self):
+        self._add_user('u-cached', last_activity=datetime.utcnow())
+        self.session.commit()
+        self.assertEqual(self.client.get('/api/public/stats').get_json()['total_users'], 1)
+        api_public.stats_cache['expires'] = 0.0
+
+        with patch('app.api_public._compute_public_stats', side_effect=RuntimeError('timeout')) as compute:
+            stale_one = self.client.get('/api/public/stats')
+            api_public._refresh_thread.join(timeout=5)
+            stale_two = self.client.get('/api/public/stats')
+
+        self.assertEqual(stale_one.get_json()['total_users'], 1)
+        self.assertEqual(stale_two.status_code, 200)
+        self.assertEqual(stale_two.get_json()['total_users'], 1)
+        self.assertEqual(compute.call_count, 1)
 
 
 if __name__ == '__main__':

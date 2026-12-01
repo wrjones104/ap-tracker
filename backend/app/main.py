@@ -4,6 +4,7 @@ from . import Session, changelog
 from .api_public import get_public_stats_data
 from .models import User
 from .services.retention_service import get_retention_days
+from .utils import get_android_version, get_server_version
 
 bp = Blueprint('main', __name__)
 
@@ -15,10 +16,10 @@ def privacy_policy():
 @bp.route('/')
 def index():
     changelog_data = changelog.enrich()
-    server_version = f"v{changelog_data['server_latest_version']}"
-    app_version = f"v{changelog_data['app_latest_version']}"
+    server_version = f"v{get_server_version(changelog_data)}"
+    app_version = f"v{get_android_version(changelog_data)}"
     whats_new_releases = changelog_data.get('releases', [])[:5]
-    stats = get_public_stats_data()
+    stats = get_public_stats_data(wait=False)
     window_days = stats['window_days'] if stats else get_retention_days()
     return render_template(
         'index.html',
