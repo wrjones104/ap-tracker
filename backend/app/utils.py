@@ -12,25 +12,25 @@ from app.models import TrackedRoom
 CHEESE_USER_AGENT_BASE = 'ArchipelagoAlerts'
 CHEESE_CONTACT = 'github.com/wrjones104'
 
-def get_server_version():
+def get_server_version(changelog_data=None):
     """Server version: APP_VERSION env override, else newest server changelog entry."""
     env_version = os.environ.get("APP_VERSION")
     if env_version:
         return env_version.lstrip("v")
 
-    version = changelog.latest_version("server")
+    version = changelog.latest_version("server", changelog_data)
     if version:
         return version.lstrip("v")
 
     return changelog.FALLBACK_VERSION
 
-def get_android_version():
+def get_android_version(changelog_data=None):
     """Android app version: newest app changelog entry (single source of truth)."""
-    version = changelog.latest_version("app")
+    version = changelog.latest_version("app", changelog_data)
     if version:
         return version.lstrip("v")
 
-    return get_server_version()
+    return get_server_version(changelog_data)
 
 def get_app_version():
     """Alias for server version used in Cheese User-Agent header."""

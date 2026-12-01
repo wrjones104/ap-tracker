@@ -76,8 +76,8 @@ The authenticated REST API is decomposed into 9 domain-driven Flask blueprints, 
 Four more blueprints are registered directly in `create_app()`:
 * **[auth.py](backend/app/auth.py):** Discord OAuth2 callback, guest account creation, and guest-to-Discord upgrade.
 * **[api_cheese.py](backend/app/api_cheese.py):** Cheese Tracker integration, mounted at `/integrations/cheese`.
-* **[api_public.py](backend/app/api_public.py):** Unauthenticated `/api/public/stats`.
-* **[main.py](backend/app/main.py):** Landing page, privacy policy, and the web account-deletion flow.
+* **[api_public.py](backend/app/api_public.py):** Unauthenticated `/api/public/stats`, serving rolling 90-day metrics from a stale-while-revalidate cache. Only one background thread ever runs the stats query; the landing page renders cached numbers or falls back to a client-side fetch.
+* **[main.py](backend/app/main.py):** Server-rendered landing page (injecting cached 90-day stats and the latest What's New entries), privacy policy, and the web account-deletion flow.
 
 ### B. Redis Event Queue & Cache Layer (`backend/app/services/redis_service.py`)
 * **Pub/Sub Event Bus (`immediate_poll` channel):** The API publishes a room id the moment a user adds or revives a room; the poller container is subscribed and acts on it without waiting for the supervisor tick. If Redis is unavailable, `immediate_poll_checker` degrades to a 10-second poll of the `needs_immediate_poll` column, so the feature never hard-fails on a missing Redis.

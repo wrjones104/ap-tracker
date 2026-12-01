@@ -3,6 +3,7 @@ import os
 
 from waitress import serve
 from app import create_app
+from app.api_public import warm_public_stats
 
 # Waitress defaults to 4 worker threads, which is the ceiling on concurrent requests.
 # Our handlers are I/O-bound (they spend their time waiting on Postgres), so a blocked
@@ -14,4 +15,5 @@ print(f"[API] Starting API server process on http://0.0.0.0:5000 ({WAITRESS_THRE
 app = create_app()
 
 if __name__ == "__main__":
+    warm_public_stats()
     serve(app, host='0.0.0.0', port=5000, threads=WAITRESS_THREADS)

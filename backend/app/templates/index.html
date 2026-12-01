@@ -154,26 +154,27 @@
 
     <section class="py-10 bg-slate-950 border-y border-slate-800">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <p class="text-center text-xs font-mono uppercase tracking-widest text-slate-400 mb-6">Last {{ window_days | default(90, true) }} Days</p>
             <div class="grid grid-cols-2 md:grid-cols-4 gap-8 text-center" id="stats-container">
                 
                 <div class="space-y-2">
-                    <p class="text-slate-500 font-mono text-sm uppercase tracking-widest">Users</p>
-                    <p class="text-3xl md:text-4xl font-bold text-white" id="stat-users">...</p>
+                    <p class="text-slate-500 font-mono text-sm uppercase tracking-widest">Active Users</p>
+                    <p class="text-3xl md:text-4xl font-bold text-white" id="stat-users">{{ "{:,}".format(stats.total_users) if stats else "..." }}</p>
                 </div>
 
                 <div class="space-y-2">
-                    <p class="text-slate-500 font-mono text-sm uppercase tracking-widest">Active Games</p>
-                    <p class="text-3xl md:text-4xl font-bold text-teal-400" id="stat-games">...</p>
+                    <p class="text-slate-500 font-mono text-sm uppercase tracking-widest">Rooms Tracked</p>
+                    <p class="text-3xl md:text-4xl font-bold text-teal-400" id="stat-games">{{ "{:,}".format(stats.total_rooms) if stats else "..." }}</p>
                 </div>
 
                 <div class="space-y-2">
                     <p class="text-slate-500 font-mono text-sm uppercase tracking-widest">Slots Tracked</p>
-                    <p class="text-3xl md:text-4xl font-bold text-white" id="stat-slots">...</p>
+                    <p class="text-3xl md:text-4xl font-bold text-white" id="stat-slots">{{ "{:,}".format(stats.total_slots) if stats else "..." }}</p>
                 </div>
 
                 <div class="space-y-2">
                     <p class="text-slate-500 font-mono text-sm uppercase tracking-widest">Notifications</p>
-                    <p class="text-3xl md:text-4xl font-bold text-emerald-400" id="stat-notifs">...</p>
+                    <p class="text-3xl md:text-4xl font-bold text-emerald-400" id="stat-notifs">{{ "{:,}".format(stats.total_notifications) if stats else "..." }}</p>
                 </div>
 
             </div>
@@ -272,11 +273,54 @@
             </div>
 
             <div id="whats-new-container" class="max-w-4xl mx-auto space-y-8">
-                <!-- Dynamically populated via /api/whats_new -->
-                <div class="bg-slate-900 p-6 rounded-xl border border-slate-800 animate-pulse">
-                    <div class="h-6 bg-slate-800 rounded w-1/3 mb-4"></div>
-                    <div class="h-4 bg-slate-800 rounded w-2/3"></div>
-                </div>
+                {% if whats_new_releases %}
+                    {% for rel in whats_new_releases %}
+                        {% if rel.component == 'app' %}
+                            {% set badge_class = 'bg-teal-500/20 text-teal-400 border-teal-500/30' %}
+                            {% set badge_label = 'App v' ~ rel.version %}
+                        {% elif rel.component == 'server' %}
+                            {% set badge_class = 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' %}
+                            {% set badge_label = 'Server v' ~ rel.version %}
+                        {% else %}
+                            {% set badge_class = 'bg-slate-800 text-slate-300 border-slate-700' %}
+                            {% set badge_label = 'v' ~ rel.version %}
+                        {% endif %}
+                        <div class="bg-slate-900 p-6 rounded-xl border border-slate-800 shadow-xl space-y-4">
+                            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                                <div class="flex items-center gap-3">
+                                    <span class="{{ badge_class }} text-xs font-bold px-3 py-1 rounded-full border font-mono">{{ badge_label }}</span>
+                                    <h3 class="text-xl font-bold text-white">{{ rel.title or 'Release Updates' }}</h3>
+                                </div>
+                                <span class="text-slate-500 text-xs font-mono">{{ rel.release_date or '' }}</span>
+                            </div>
+                            <ul class="space-y-3">
+                                {% for h in (rel.highlights or []) %}
+                                    <li class="flex items-start gap-2 text-slate-300 text-sm leading-relaxed">
+                                        <span class="text-teal-400 font-bold mt-0.5">•</span>
+                                        <div>
+                                            {% if h is string %}
+                                                {% set parts = h.split(':', 1) %}
+                                                {% if parts|length == 2 %}
+                                                    <strong class="text-teal-300 font-semibold">{{ parts[0]|trim }}:</strong> {{ parts[1]|trim }}
+                                                {% else %}
+                                                    {{ h }}
+                                                {% endif %}
+                                            {% elif h and h.title %}
+                                                {% if h.description and h.description != h.title %}
+                                                    <strong class="text-teal-300 font-semibold">{{ h.title }}:</strong> {{ h.description }}
+                                                {% else %}
+                                                    <strong class="text-teal-300 font-semibold">{{ h.title }}</strong>
+                                                {% endif %}
+                                            {% endif %}
+                                        </div>
+                                    </li>
+                                {% endfor %}
+                            </ul>
+                        </div>
+                    {% endfor %}
+                {% else %}
+                    <p class="text-slate-400 text-center">No release notes available.</p>
+                {% endif %}
             </div>
 
             <div class="mt-12 flex flex-col items-center gap-4">
@@ -365,7 +409,7 @@
     </footer>
 
 
-    <!-- JavaScript for Mobile Menu, Whats New, and Scroll Effect -->
+    <!-- JavaScript for Mobile Menu and Scroll Effect -->
     <script>
         // Initialize Lucide Icons
         lucide.createIcons();
@@ -390,75 +434,7 @@
             menu.classList.toggle('hidden');
         });
 
-        // Fetch What's New Releases (capped; older releases live on GitHub Releases)
-        fetch('/api/whats_new?limit=5')
-            .then(res => res.json())
-            .then(data => {
-                const container = document.getElementById('whats-new-container');
-                if (!data.releases || data.releases.length === 0) {
-                    container.innerHTML = `<p class="text-slate-400 text-center">No release notes available.</p>`;
-                    return;
-                }
-                
-                container.innerHTML = data.releases.map(rel => {
-                    const renderItem = (item) => {
-                        if (typeof item === 'string') {
-                            const parts = item.split(':', 2);
-                            if (parts.length === 2) {
-                                return `<strong class="text-teal-300 font-semibold">${parts[0].trim()}:</strong> ${parts[1].trim()}`;
-                            }
-                            return item;
-                        }
-                        if (item && item.title) {
-                            if (item.description && item.description !== item.title) {
-                                return `<strong class="text-teal-300 font-semibold">${item.title}:</strong> ${item.description}`;
-                            }
-                            return `<strong class="text-teal-300 font-semibold">${item.title}</strong>`;
-                        }
-                        return '';
-                    };
-
-                    const itemsList = (rel.highlights || []).map(h => `
-                        <li class="flex items-start gap-2 text-slate-300 text-sm leading-relaxed">
-                            <span class="text-teal-400 font-bold mt-0.5">•</span>
-                            <div>${renderItem(h)}</div>
-                        </li>
-                    `).join('');
-
-                    let badgeClass = "bg-slate-800 text-slate-300 border-slate-700";
-                    let badgeLabel = `v${rel.version}`;
-                    if (rel.component === 'app') {
-                        badgeClass = "bg-teal-500/20 text-teal-400 border-teal-500/30";
-                        badgeLabel = `App v${rel.version}`;
-                    } else if (rel.component === 'server') {
-                        badgeClass = "bg-emerald-500/20 text-emerald-400 border-emerald-500/30";
-                        badgeLabel = `Server v${rel.version}`;
-                    }
-
-                    return `
-                        <div class="bg-slate-900 p-6 rounded-xl border border-slate-800 shadow-xl space-y-4">
-                            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-                                <div class="flex items-center gap-3">
-                                    <span class="${badgeClass} text-xs font-bold px-3 py-1 rounded-full border font-mono">${badgeLabel}</span>
-                                    <h3 class="text-xl font-bold text-white">${rel.title || 'Release Updates'}</h3>
-                                </div>
-                                <span class="text-slate-500 text-xs font-mono">${rel.release_date || ''}</span>
-                            </div>
-                            <ul class="space-y-3">
-                                ${itemsList}
-                            </ul>
-                        </div>
-                    `;
-                }).join('');
-                
-                lucide.createIcons();
-            })
-            .catch(err => {
-                console.log('Failed to fetch whats new releases', err);
-            });
-
-
-        // Fetch Live Stats
+        {% if not stats %}
         fetch('/api/public/stats')
             .then(response => {
                 if (!response.ok) throw new Error("Stats failed");
@@ -468,13 +444,14 @@
                 const fmt = (num) => new Intl.NumberFormat().format(num);
 
                 document.getElementById('stat-users').innerText = fmt(data.total_users);
-                document.getElementById('stat-games').innerText = fmt(data.active_games_24h);
+                document.getElementById('stat-games').innerText = fmt(data.total_rooms);
                 document.getElementById('stat-slots').innerText = fmt(data.total_slots);
                 document.getElementById('stat-notifs').innerText = fmt(data.total_notifications);
             })
             .catch(err => {
                 console.log('Stats currently unavailable', err);
             });
+        {% endif %}
     </script>
 </body>
 </html>
