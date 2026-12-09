@@ -10,6 +10,56 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 > This file is generated from `backend/app/data/changelog.json`.
 
+## [1.16.0] - 2026-12-09
+
+_Milestone Progress_
+
+> **Discord Copy-Paste:**
+> ```markdown
+> # **Archipelago Alerts 1.16.0**
+>
+> • **See how close your milestones are.** Activity has a new Milestones tab with every milestone group for the slots you're viewing. Finished ones drop to the bottom, you can sort by closest to done or by room, and tapping one opens that slot.
+> • **Progress on each slot.** On a slot's screen, every milestone group now has a progress bar. Tap it to see how many of each item you have.
+> • **Long room names fit.** They cut off neatly instead of squashing the Suspended label on the Rooms tab.
+>
+> GitHub: <https://github.com/wrjones104/ap-tracker/releases/latest>
+> Play Store: <https://play.google.com/store/apps/details?id=com.jones.aptracker>
+> ```
+
+> **Play Console — What's New Copy-Paste:**
+> ```markdown
+> • New Milestones tab in Activity: see how close every milestone group is, sort by closest to done or by room, and tap one to open its slot.
+> • Milestone groups on a slot's screen show a progress bar. Tap one to see each item's count.
+> • Long room names no longer squash the Suspended label.
+> ```
+
+> **GitHub Release Copy-Paste:**
+> ```markdown
+> ### Added
+> - Activity → Milestones tab: every milestone group for the current filters, read from the Milestones widget's cache. Sort by closest to done or by room & slot; completed groups last; tap opens the slot. PR #540.
+> - Slot Details: each milestone group shows a progress bar and count, and expands to per-item progress. PR #540.
+>
+> ### Fixed
+> - Rooms: a long room name ellipsizes instead of squashing the Suspended pill. PR #540.
+> - Milestones widget: a group containing an item group the server can't resolve no longer shows Complete. PR #540.
+>
+> ### Internal
+> - Android Gradle Plugin updated.
+>
+> ### Notes
+> - App-only. Uses the existing threshold-group endpoints; works with server 1.19.1 (live).
+> ```
+
+### Added
+- **Milestones Tab**: A third Activity tab lists every milestone group for your filters. Sort by closest to done or by room; tap one to open its slot. PR #540.
+- **Progress on Slot Details**: Milestone groups on a slot's screen show a progress bar; tap one for each item's count. PR #540.
+
+### Fixed
+- **Long Room Names Fit**: Long room names cut off with "…" instead of squashing the Suspended label. PR #540.
+- **No Early "Complete" on the Widget**: A group with an item group the server can't count no longer shows as complete on the widget. PR #540.
+
+---
+
 ## [1.15.2] - 2026-11-02
 
 _Full Notification Text_

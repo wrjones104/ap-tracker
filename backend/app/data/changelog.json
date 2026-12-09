@@ -1,6 +1,59 @@
 {
   "app_releases": [
     {
+      "version": "1.16.0",
+      "component": "app",
+      "component_label": "App",
+      "release_date": "2026-12-09",
+      "title": "Milestone Progress",
+      "highlights": [
+        {
+          "title": "Milestones Tab",
+          "description": "Activity has a new Milestones tab showing how close every milestone group is, with finished ones at the bottom and a choice of sort order."
+        },
+        {
+          "title": "Progress on Slot Details",
+          "description": "Each milestone group on a slot's screen has a progress bar, and tapping it shows how many of each item you have."
+        },
+        {
+          "title": "Long Room Names Fit",
+          "description": "A long room name now cuts off with \"…\" instead of squashing the Suspended label on the Rooms tab."
+        },
+        {
+          "title": "No Early \"Complete\" on the Widget",
+          "description": "The Milestones widget no longer marks a group complete while one of its item groups can't be counted."
+        }
+      ],
+      "categories": {
+        "features": [
+          {
+            "title": "Milestones Tab",
+            "description": "A third Activity tab lists every milestone group for your filters. Sort by closest to done or by room; tap one to open its slot. PR #540."
+          },
+          {
+            "title": "Progress on Slot Details",
+            "description": "Milestone groups on a slot's screen show a progress bar; tap one for each item's count. PR #540."
+          }
+        ],
+        "improvements": [],
+        "fixes": [
+          {
+            "title": "Long Room Names Fit",
+            "description": "Long room names cut off with \"…\" instead of squashing the Suspended label. PR #540."
+          },
+          {
+            "title": "No Early \"Complete\" on the Widget",
+            "description": "A group with an item group the server can't count no longer shows as complete on the widget. PR #540."
+          }
+        ]
+      },
+      "release_notes": {
+        "discord": "# **Archipelago Alerts 1.16.0**\n\n• **See how close your milestones are.** Activity has a new Milestones tab with every milestone group for the slots you're viewing. Finished ones drop to the bottom, you can sort by closest to done or by room, and tapping one opens that slot.\n• **Progress on each slot.** On a slot's screen, every milestone group now has a progress bar. Tap it to see how many of each item you have.\n• **Long room names fit.** They cut off neatly instead of squashing the Suspended label on the Rooms tab.\n\nGitHub: <https://github.com/wrjones104/ap-tracker/releases/latest>\nPlay Store: <https://play.google.com/store/apps/details?id=com.jones.aptracker>",
+        "play_store": "• New Milestones tab in Activity: see how close every milestone group is, sort by closest to done or by room, and tap one to open its slot.\n• Milestone groups on a slot's screen show a progress bar. Tap one to see each item's count.\n• Long room names no longer squash the Suspended label.",
+        "github": "### Added\n- Activity → Milestones tab: every milestone group for the current filters, read from the Milestones widget's cache. Sort by closest to done or by room & slot; completed groups last; tap opens the slot. PR #540.\n- Slot Details: each milestone group shows a progress bar and count, and expands to per-item progress. PR #540.\n\n### Fixed\n- Rooms: a long room name ellipsizes instead of squashing the Suspended pill. PR #540.\n- Milestones widget: a group containing an item group the server can't resolve no longer shows Complete. PR #540.\n\n### Internal\n- Android Gradle Plugin updated.\n\n### Notes\n- App-only. Uses the existing threshold-group endpoints; works with server 1.19.1 (live)."
+      }
+    },
+    {
       "version": "1.15.2",
       "component": "app",
       "component_label": "App",
@@ -1266,6 +1319,59 @@
     }
   ],
   "server_releases": [
+    {
+      "version": "1.19.1",
+      "component": "server",
+      "component_label": "Server",
+      "release_date": "2026-12-09",
+      "title": "Logout and Milestone Fixes",
+      "highlights": [
+        {
+          "title": "Logging Out Ends the Session",
+          "description": "Logging out now cancels that sign-in on the server too, so a copied login stops working."
+        },
+        {
+          "title": "No Stale Milestone Alerts",
+          "description": "A milestone group made for items you already have is marked done quietly instead of announcing itself on your next item."
+        },
+        {
+          "title": "Claim Alerts Reach iPhones",
+          "description": "The alert for a Cheese Tracker slot someone else already claimed now reaches iOS devices."
+        },
+        {
+          "title": "Faster Home Page",
+          "description": "The website's home page shows its stats right away, now counted over the last 90 days."
+        }
+      ],
+      "categories": {
+        "features": [],
+        "improvements": [
+          {
+            "title": "Faster Home Page",
+            "description": "Home page stats load with the page and cover the last 90 days. PR #539."
+          }
+        ],
+        "fixes": [
+          {
+            "title": "Logging Out Ends the Session",
+            "description": "Logout revokes the sign-in on the server instead of only clearing it on the phone. PR #536."
+          },
+          {
+            "title": "No Stale Milestone Alerts",
+            "description": "Creating or editing a group the slot already meets no longer fires a \"milestone reached\" alert later. PR #536."
+          },
+          {
+            "title": "Claim Alerts Reach iPhones",
+            "description": "The Cheese Tracker claim-conflict alert is sent to iOS devices too. PR #536."
+          }
+        ]
+      },
+      "release_notes": {
+        "discord": "",
+        "play_store": "",
+        "github": "### Fixed\n- `POST /auth/logout`, the path both apps call, revokes the token; it answered 404, so tokens outlived logout (#519). `/logout` is unchanged. PR #536.\n- Single create and `PUT` of a milestone group run `mark_already_satisfied`, so a group the slot already meets no longer fires a stale push; the reply carries `is_triggered` (#521). PR #536.\n- The Cheese claim-conflict push is built and sent per platform on its own Firebase app, so iOS devices receive it (#520). PR #536.\n\n### Changed\n- The landing page server-renders its stats and What's New cards. Stats cover the 90-day retention window and refresh in the background; `/api/public/stats` adds `window_days`. PR #539.\n- Migration `c7a2e5b48f16` drops the redundant `ix_datapackage_cache_checksum` index `CONCURRENTLY`; `_checksum_entity_uc` serves those lookups (#534). PR #535.\n\n### Compatibility\n- iOS: additive. `/auth/logout` returns 200, a group created onto items already held returns `is_triggered: true`, and iOS devices start getting the `conflict` push. `iOS_DEVELOPER_GUIDE.md` is updated.\n- Android: no impact. `MIN_APP_VERSION` unchanged."
+      }
+    },
     {
       "version": "1.19.0",
       "component": "server",
