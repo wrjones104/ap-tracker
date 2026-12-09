@@ -277,7 +277,8 @@ fun HistoryContent(
         }
     }
 
-    // Re-read on every visit, so a group added or edited on a slot screen shows on return.
+    // Refreshes a stale cache on each visit. Edits made elsewhere need no help: every cache
+    // write already reaches the tab through MilestonesRepository.cacheVersion.
     LaunchedEffect(pagerState.currentPage) {
         if (pagerState.currentPage == MILESTONES_PAGE) {
             historyViewModel.refreshMilestones(force = false)
@@ -295,15 +296,18 @@ fun HistoryContent(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        val swipeRefreshState = rememberSwipeRefreshState(isRefreshing = isLoading)
+        val isRefreshingMilestones by historyViewModel.isRefreshingMilestones.collectAsState()
+        val swipeRefreshState = rememberSwipeRefreshState(
+            isRefreshing = isLoading || (pagerState.currentPage == MILESTONES_PAGE && isRefreshingMilestones)
+        )
 
         SwipeRefresh(
             state = swipeRefreshState,
             onRefresh = {
-                historyViewModel.refreshAllHistory(userInitiated = true)
-                if (pagerState.currentPage == MILESTONES_PAGE) {
-                    historyViewModel.refreshMilestones(force = true)
-                }
+                historyViewModel.refreshAllHistory(
+                    userInitiated = true,
+                    refreshMilestones = pagerState.currentPage == MILESTONES_PAGE
+                )
             },
             modifier = Modifier.fillMaxSize()
         ) {
@@ -414,6 +418,7 @@ fun HistoryContent(
                 showIgnoredItems = showIgnoredItems,
                 onShowIgnoredItemsChange = { historyViewModel.setShowIgnoredItems(it) },
                 isHintTabSelected = pagerState.currentPage == 1,
+                isMilestonesTabSelected = pagerState.currentPage == MILESTONES_PAGE,
                 onDismiss = { showFilterSheet = false }
             )
         }
@@ -521,6 +526,8 @@ fun HistoryFilterSheet(
     onShowIgnoredItemsChange: (Boolean) -> Unit,
 
     isHintTabSelected: Boolean,
+    /** Hides the item-only controls, which nothing on the Milestones tab responds to. */
+    isMilestonesTabSelected: Boolean,
     onDismiss: () -> Unit
 ) {
     Column(
@@ -536,53 +543,54 @@ fun HistoryFilterSheet(
             modifier = Modifier.padding(bottom = 16.dp)
         )
 
-        // --- NEW: Item Types Section ---
-        Text(
-            text = "Item Types",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(bottom = 8.dp),
-            color = MaterialTheme.colorScheme.primary
-        )
-        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-        androidx.compose.foundation.layout.FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = showProgression,
-                onClick = { onShowProgressionChange(!showProgression) },
-                label = { Text("Progression") },
-                leadingIcon = if (showProgression) {
-                    { Icon(Icons.Default.Check, null) }
-                } else null
+        if (!isMilestonesTabSelected) {
+            Text(
+                text = "Item Types",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(bottom = 8.dp),
+                color = MaterialTheme.colorScheme.primary
             )
-            FilterChip(
-                selected = showUseful,
-                onClick = { onShowUsefulChange(!showUseful) },
-                label = { Text("Useful") },
-                leadingIcon = if (showUseful) {
-                    { Icon(Icons.Default.Check, null) }
-                } else null
-            )
-            FilterChip(
-                selected = showFiller,
-                onClick = { onShowFillerChange(!showFiller) },
-                label = { Text("Filler") },
-                leadingIcon = if (showFiller) {
-                    { Icon(Icons.Default.Check, null) }
-                } else null
-            )
-            FilterChip(
-                selected = showTrap,
-                onClick = { onShowTrapChange(!showTrap) },
-                label = { Text("Trap") },
-                leadingIcon = if (showTrap) {
-                    { Icon(Icons.Default.Check, null) }
-                } else null
-            )
-        }
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = showProgression,
+                    onClick = { onShowProgressionChange(!showProgression) },
+                    label = { Text("Progression") },
+                    leadingIcon = if (showProgression) {
+                        { Icon(Icons.Default.Check, null) }
+                    } else null
+                )
+                FilterChip(
+                    selected = showUseful,
+                    onClick = { onShowUsefulChange(!showUseful) },
+                    label = { Text("Useful") },
+                    leadingIcon = if (showUseful) {
+                        { Icon(Icons.Default.Check, null) }
+                    } else null
+                )
+                FilterChip(
+                    selected = showFiller,
+                    onClick = { onShowFillerChange(!showFiller) },
+                    label = { Text("Filler") },
+                    leadingIcon = if (showFiller) {
+                        { Icon(Icons.Default.Check, null) }
+                    } else null
+                )
+                FilterChip(
+                    selected = showTrap,
+                    onClick = { onShowTrapChange(!showTrap) },
+                    label = { Text("Trap") },
+                    leadingIcon = if (showTrap) {
+                        { Icon(Icons.Default.Check, null) }
+                    } else null
+                )
+            }
 
-        HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+            HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+        }
 
         // Toggle 1: Show Original Slot Name
         val showOriginalNames = !useCondensed
@@ -630,7 +638,7 @@ fun HistoryFilterSheet(
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Text(
-                    text = "Include items/hints for players who have already completed their goal.",
+                    text = "Include items, hints and milestones for players who have already completed their goal.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -674,33 +682,35 @@ fun HistoryFilterSheet(
             }
         }
 
-        HorizontalDivider()
+        if (!isMilestonesTabSelected) {
+            HorizontalDivider()
 
-        // Toggle 4: Ignored Items
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onShowIgnoredItemsChange(!showIgnoredItems) }
-                .padding(vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Show Ignored Items",
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Text(
-                    text = "Include items/hints that match your ignore list.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            // Toggle 4: Ignored Items
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onShowIgnoredItemsChange(!showIgnoredItems) }
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Show Ignored Items",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        text = "Include items/hints that match your ignore list.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = showIgnoredItems,
+                    onCheckedChange = onShowIgnoredItemsChange,
+                    modifier = Modifier.padding(start = 16.dp)
                 )
             }
-            Switch(
-                checked = showIgnoredItems,
-                onCheckedChange = onShowIgnoredItemsChange,
-                modifier = Modifier.padding(start = 16.dp)
-            )
         }
 
         Spacer(Modifier.height(24.dp))

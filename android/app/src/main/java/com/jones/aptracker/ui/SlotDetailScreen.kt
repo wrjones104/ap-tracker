@@ -244,6 +244,8 @@ fun SlotDetailScreen(
                     // otherwise just reload tracked-slot data.
                     if (slot.cheese != null) userViewModel.refreshCheeseFromServer(roomDbId)
                     else userViewModel.fetchTrackedSlots()
+                    // Item-group progress is counted on the server, so only a refetch moves it.
+                    userViewModel.fetchThresholdGroups(roomDbId, slotId)
                 },
                 modifier = Modifier.padding(padding)
             ) {

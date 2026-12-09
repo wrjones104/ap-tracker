@@ -12,6 +12,7 @@ import com.jones.aptracker.database.CachedTrackedSlotEntity
 import com.jones.aptracker.network.RetrofitClient
 import com.jones.aptracker.network.RoomItemCount
 import com.jones.aptracker.network.RoomWithTrackedSlots
+import com.jones.aptracker.network.SessionManager
 import com.jones.aptracker.network.SlotThresholdGroups
 import com.jones.aptracker.network.ThresholdGroup
 import com.jones.aptracker.network.ThresholdGroupItem
@@ -19,6 +20,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -62,7 +66,12 @@ data class MilestoneGroupDisplay(
     val totalRequired: Int,
     val progressRatio: Float
 ) {
-    val isComplete: Boolean = isTriggered || (totalRequired > 0 && totalAcquired >= totalRequired)
+    /**
+     * An indeterminate requirement is left out of the totals, so without the last check a group
+     * whose countable items are all held would read as complete while its item group may not be.
+     */
+    val isComplete: Boolean = isTriggered ||
+        (totalRequired > 0 && totalAcquired >= totalRequired && items.none { it.isIndeterminate })
 
     /**
      * True when every requirement is a server-resolved item group, so there is no local number to
@@ -117,6 +126,32 @@ object MilestonesRepository {
     /** Coalesces concurrent refreshes; see [refreshCache]. */
     private val refreshLock = Mutex()
 
+    private val _cacheVersion = MutableStateFlow(0)
+
+    /**
+     * Bumped after every write to the cache, whoever made it: a sync, the widget, a milestone
+     * edit, the Activity tab. In-app screens re-read on it, which a caller that lost the
+     * [refreshLock] race, or returned before an edit's refresh landed, could not do otherwise.
+     */
+    val cacheVersion: StateFlow<Int> = _cacheVersion.asStateFlow()
+
+    private val _isRefreshing = MutableStateFlow(false)
+
+    /** True while a full refresh holds [refreshLock], whoever started it. */
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    /** True once a full refresh has ever completed for this account. */
+    fun hasCompletedRefresh(context: Context): Boolean = readLastRefresh(context) != null
+
+    /**
+     * Forgets when the cache was last refreshed. Called on logout, which wipes the tables: left
+     * in place, the next account would read an empty cache as fresh for up to five minutes.
+     */
+    fun clearCacheState(context: Context) {
+        refreshPrefs(context).edit().clear().apply()
+        _cacheVersion.value++
+    }
+
     /**
      * Fetches the tracked-slot roster and every slot's milestone definitions, then writes them to
      * Room. Pass [trackedRooms] when the caller already has the roster in hand (all three sync
@@ -134,9 +169,11 @@ object MilestonesRepository {
             Log.d(TAG, "Milestone cache refresh already in progress; skipping duplicate request.")
             return false
         }
+        _isRefreshing.value = true
         return try {
             withContext(Dispatchers.IO) { performRefresh(context.applicationContext, trackedRooms) }
         } finally {
+            _isRefreshing.value = false
             refreshLock.unlock()
         }
     }
@@ -177,13 +214,23 @@ object MilestonesRepository {
     /**
      * Refreshes a single slot's milestone definitions. Used after the user creates, edits, or
      * deletes a milestone group, where re-fetching the whole roster would be wasteful.
+     *
+     * Skipped while no full refresh has ever run, as nothing reads the cache then; the first
+     * one fetches this slot anyway. A slot the cache does not list yet, tracked since the last
+     * full refresh, takes a full refresh instead: its groups would be invisible otherwise, since
+     * readers walk the cached slot list.
      */
     suspend fun refreshSlot(context: Context, roomDbId: Int, slotId: Int): Boolean =
         withContext(Dispatchers.IO) {
+            if (!hasCompletedRefresh(context)) return@withContext false
+            val dao = AppDatabase.getInstance(context).milestoneCacheDao()
+            if (dao.getTrackedSlotsForRoom(roomDbId).none { it.slotId == slotId }) {
+                return@withContext refreshCache(context)
+            }
             try {
                 val groups = RetrofitClient.instance.getThresholdGroups(roomDbId, slotId)
-                AppDatabase.getInstance(context).milestoneCacheDao()
-                    .replaceMilestoneGroupsForSlot(
+                if (SessionManager.logoutInProgress()) return@withContext false
+                dao.replaceMilestoneGroupsForSlot(
                         roomDbId,
                         slotId,
                         groups.map { group ->
@@ -197,6 +244,7 @@ object MilestonesRepository {
                             )
                         }
                     )
+                _cacheVersion.value++
                 true
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to refresh milestones for room $roomDbId slot $slotId", e)
@@ -232,6 +280,9 @@ object MilestonesRepository {
 
             // Fetch before writing anything, so a failed batch call leaves the whole cache as it was.
             val fetched = fetchAllGroups(slotRows) ?: fetchGroupsPerSlot(slotRows)
+            // Logout wipes the tables while this runs; writing now would leave this account's
+            // milestones for the next one to see.
+            if (SessionManager.logoutInProgress()) return false
 
             dao.replaceTrackedSlots(slotRows)
             for ((slot, groups) in fetched) {
@@ -261,6 +312,7 @@ object MilestonesRepository {
             // cached_tracked_slots is null for an account with no tracked slots, which would leave
             // the widget stuck on "loading" forever instead of showing the empty state.
             writeLastRefresh(context, now)
+            _cacheVersion.value++
 
             Log.d(TAG, "Milestone cache refreshed: ${slotRows.size} slots, ${fetched.size} fetched.")
             true
@@ -584,7 +636,7 @@ object MilestonesRepository {
         return counts
     }
 
-    private fun evaluateGroup(
+    internal fun evaluateGroup(
         groupId: Int,
         slotId: Int,
         groupName: String?,

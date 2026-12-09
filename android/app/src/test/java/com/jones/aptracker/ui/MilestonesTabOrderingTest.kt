@@ -49,9 +49,11 @@ class MilestonesTabOrderingTest {
         activeRoomIds: Set<Int> = setOf(zeldaRoom, metroidRoom),
         archivedRoomIds: Set<Int> = emptySet(),
         showFinished: Boolean = true,
-        finishedKeys: Set<Pair<Int, String>> = emptySet()
+        finishedKeys: Set<Pair<Int, String>> = emptySet(),
+        trackedSlots: Set<Pair<Int, Int>>? = null
     ) = filterMilestoneGroups(
-        groups, query, selectedPlayer, historyFilter, activeRoomIds, archivedRoomIds, showFinished, finishedKeys
+        groups, query, selectedPlayer, historyFilter, activeRoomIds, archivedRoomIds, showFinished, finishedKeys,
+        trackedSlots
     ).map { it.id }
 
     @Test
@@ -84,7 +86,7 @@ class MilestonesTabOrderingTest {
 
         assertEquals(
             listOf("Metroid Sync" to "Samus", "Zelda Async" to "Impa", "Zelda Async" to "Link"),
-            sections.map { it.slot!!.roomAlias to it.slot!!.slotName }
+            sections.map { it.slot!!.let { slot -> slot.roomAlias to slot.slotName } }
         )
         assertEquals(listOf(2, 1), sections.last().groups.map { it.id })
     }
@@ -154,5 +156,24 @@ class MilestonesTabOrderingTest {
         assertEquals(listOf(2), filter(groups, query = "samus"))
         assertEquals(listOf(2), filter(groups, query = "metroid"))
         assertEquals(listOf(2), filter(groups, query = "varia"))
+    }
+
+    @Test
+    fun `search matches the original slot name behind an alias`() {
+        val aliased = group(1, zeldaRoom, 1, acquired = 0, required = 1, player = "Link").copy(slotName = "Hero")
+
+        assertEquals(listOf(1), filter(listOf(aliased), query = "hero"))
+        assertEquals(listOf(1), filter(listOf(aliased), query = "link"))
+    }
+
+    @Test
+    fun `a slot untracked since the last cache refresh drops out once the roster is known`() {
+        val groups = listOf(
+            group(1, zeldaRoom, 1, acquired = 1, required = 2),
+            group(2, zeldaRoom, 2, acquired = 1, required = 2)
+        )
+
+        assertEquals(listOf(1), filter(groups, trackedSlots = setOf(zeldaRoom to 1)))
+        assertEquals(listOf(1, 2), filter(groups, trackedSlots = null))
     }
 }

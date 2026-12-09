@@ -158,16 +158,21 @@ internal fun MilestonesTab(
     val archivedRoomIds by historyViewModel.archivedRoomIds.collectAsState()
     val showFinished by historyViewModel.showFinished.collectAsState()
     val finishedKeys by historyViewModel.finishedPlayerKeys.collectAsState()
+    val isCacheLoading by historyViewModel.isMilestoneCacheLoading.collectAsState()
+    val isHistoryLoading by historyViewModel.isLoading.collectAsState()
+    // Empty until a roster is applied, and the room filters are empty along with it.
+    val trackedSlots by historyViewModel.validTrackedSlots.collectAsState()
+    val isRosterLoaded = trackedSlots.isNotEmpty()
 
     val current = snapshot
     val allGroups = current?.groups.orEmpty()
     val visibleGroups = remember(
         allGroups, searchQuery, selectedPlayer, historyFilter, activeRoomIds, archivedRoomIds,
-        showFinished, finishedKeys
+        showFinished, finishedKeys, trackedSlots
     ) {
         filterMilestoneGroups(
             allGroups, searchQuery, selectedPlayer, historyFilter, activeRoomIds, archivedRoomIds,
-            showFinished, finishedKeys
+            showFinished, finishedKeys, trackedSlots.takeIf { it.isNotEmpty() }
         )
     }
 
@@ -180,11 +185,18 @@ internal fun MilestonesTab(
         )
 
         when {
-            current == null || (!current.hasCache && allGroups.isEmpty()) -> MilestonesMessage {
-                CircularProgressIndicator(modifier = Modifier.size(36.dp), strokeWidth = 3.dp)
-                Spacer(Modifier.height(16.dp))
-                Text("Loading milestones...", style = MaterialTheme.typography.bodyMedium)
+            current == null || (!current.hasCache && allGroups.isEmpty() && isCacheLoading) ->
+                MilestonesLoading()
+            !current.hasCache && allGroups.isEmpty() -> MilestonesMessage {
+                Text("Couldn't load milestones.", style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = { historyViewModel.refreshMilestones(force = true) }) {
+                    Text("Retry")
+                }
             }
+            // Until the roster lands the room filters match nothing, which would read as
+            // "nothing matches" for the moment it takes to arrive.
+            !isRosterLoaded && isHistoryLoading -> MilestonesLoading()
             allGroups.isEmpty() -> MilestonesMessage {
                 Text("No milestone groups yet.", style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(4.dp))
@@ -211,6 +223,13 @@ internal fun MilestonesTab(
             }
         }
     }
+}
+
+@Composable
+private fun MilestonesLoading() = MilestonesMessage {
+    CircularProgressIndicator(modifier = Modifier.size(36.dp), strokeWidth = 3.dp)
+    Spacer(Modifier.height(16.dp))
+    Text("Loading milestones...", style = MaterialTheme.typography.bodyMedium)
 }
 
 @Composable
@@ -280,8 +299,14 @@ internal fun filterMilestoneGroups(
     activeRoomIds: Set<Int>,
     archivedRoomIds: Set<Int>,
     showFinished: Boolean,
-    finishedKeys: Set<Pair<Int, String>>
+    finishedKeys: Set<Pair<Int, String>>,
+    /**
+     * The roster's (room, slot) pairs, or null before it has loaded. The cache can still hold a
+     * slot untracked since its last refresh, whose card would open a slot screen with no slot.
+     */
+    trackedSlots: Set<Pair<Int, Int>>?
 ): List<MilestoneGroupDisplay> = groups.filter { group ->
+    val isTracked = trackedSlots == null || (group.roomDbId to group.slotId) in trackedSlots
     val matchesRoom = when (historyFilter) {
         is HistoryFilter.Active -> group.roomDbId in activeRoomIds
         is HistoryFilter.Archived -> group.roomDbId in archivedRoomIds
@@ -293,9 +318,10 @@ internal fun filterMilestoneGroups(
     val matchesQuery = query.isBlank() ||
         group.name.contains(query, ignoreCase = true) ||
         group.slotName.contains(query, ignoreCase = true) ||
+        group.playerName.contains(query, ignoreCase = true) ||
         group.roomAlias.contains(query, ignoreCase = true) ||
         group.items.any { it.itemName.contains(query, ignoreCase = true) }
-    matchesRoom && matchesPlayer && matchesFinished && matchesQuery
+    isTracked && matchesRoom && matchesPlayer && matchesFinished && matchesQuery
 }
 
 /** A run of groups under one heading; [slot] is null for the single unheaded run. */
