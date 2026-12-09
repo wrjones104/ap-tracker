@@ -37,6 +37,10 @@ data class MilestoneItemProgress(
 
     val isComplete: Boolean = !isIndeterminate && quantityAcquired >= quantityRequired
 
+    /** "2/3", or an em dash when indeterminate rather than a confident and wrong 0. */
+    val progressLabel: String
+        get() = if (isIndeterminate) "—" else "$quantityAcquired/$quantityRequired"
+
     companion object {
         const val UNKNOWN_QUANTITY = -1
     }
@@ -47,6 +51,9 @@ data class MilestoneGroupDisplay(
     val roomDbId: Int,
     val roomAlias: String,
     val slotId: Int,
+    /** The slot's Archipelago name, which the Activity filters key on. */
+    val playerName: String,
+    /** Alias when the user set one, else [playerName]. */
     val slotName: String,
     val name: String,
     val isTriggered: Boolean,
@@ -78,7 +85,7 @@ data class MilestonesSnapshot(
 )
 
 /**
- * Owns milestone data for the home screen widget.
+ * Owns milestone data for the home screen widget and the in-app progress views.
  *
  * The split here is deliberate and load-bearing:
  *
@@ -399,40 +406,7 @@ object MilestonesRepository {
                 Log.e(TAG, "Failed to read cached milestone groups", e)
                 emptyList()
             }
-            val groupsBySlot = cachedGroups.groupBy { it.roomDbId to it.slotId }
-
-            val evaluatedGroups = mutableListOf<MilestoneGroupDisplay>()
-
-            for ((roomDbId, slots) in targetSlots.groupBy { it.roomDbId }) {
-                // Skip the per-room history tally entirely when no slot in it has milestones.
-                if (slots.none { groupsBySlot.containsKey(it.roomDbId to it.slotId) }) continue
-
-                val itemCounts = try {
-                    db.historyDao().getItemCountsForRoom(roomDbId)
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to load item counts for room $roomDbId", e)
-                    emptyList()
-                }
-
-                for (slot in slots) {
-                    val groups = groupsBySlot[slot.roomDbId to slot.slotId].orEmpty()
-                    if (groups.isEmpty()) continue
-
-                    val roomAlias = roomNameMap[roomDbId] ?: slot.roomAlias
-                    val slotName = slot.playerAlias?.takeIf { it.isNotBlank() } ?: slot.playerName
-                    val countsByItem = tallyForSlot(itemCounts, slot.slotId, slot.playerName, slotName)
-
-                    for (group in groups) {
-                        evaluatedGroups += evaluateGroup(
-                            group = group,
-                            roomDbId = roomDbId,
-                            roomAlias = roomAlias,
-                            slotName = slotName,
-                            countsByItem = countsByItem
-                        )
-                    }
-                }
-            }
+            val evaluatedGroups = evaluateCachedSlots(db, targetSlots, cachedGroups, roomNameMap)
 
             // Incomplete groups first, highest progress first, completed groups last.
             val sortedGroups = evaluatedGroups.sortedWith(
@@ -445,6 +419,115 @@ object MilestonesRepository {
                 slotCount = targetSlots.size,
                 hasCache = hasCache
             )
+        }
+
+    /**
+     * Every cached group across every tracked slot, archived rooms included, for the Activity
+     * Milestones tab. Unfiltered and unsorted: that tab applies the same room, slot and finished
+     * filters as its Items and Hints tabs. Local only, like [loadSnapshot].
+     */
+    suspend fun loadAllGroups(context: Context): MilestonesSnapshot =
+        withContext(Dispatchers.IO) {
+            val db = AppDatabase.getInstance(context)
+            val dao = db.milestoneCacheDao()
+            val slots = dao.getAllTrackedSlots()
+            val roomNameMap = db.roomDao().getAllRoomsOneShot().associate { it.id to it.alias }
+            MilestonesSnapshot(
+                groups = evaluateCachedSlots(db, slots, dao.getAllMilestoneGroups(), roomNameMap),
+                slotCount = slots.size,
+                hasCache = readLastRefresh(context) != null
+            )
+        }
+
+    /**
+     * Progress for one slot's groups as just fetched from the server, for the slot detail screen.
+     * Takes the groups rather than reading the cache, which only refreshes on a schedule.
+     */
+    suspend fun evaluateSlotGroups(
+        context: Context,
+        roomDbId: Int,
+        roomAlias: String,
+        slotId: Int,
+        playerName: String,
+        slotName: String,
+        groups: List<ThresholdGroup>
+    ): List<MilestoneGroupDisplay> = withContext(Dispatchers.IO) {
+        if (groups.isEmpty()) return@withContext emptyList()
+        val itemCounts = loadItemCounts(AppDatabase.getInstance(context), roomDbId)
+        val countsByItem = tallyForSlot(itemCounts, slotId, playerName, slotName)
+        groups.map { group ->
+            evaluateGroup(
+                groupId = group.id,
+                slotId = slotId,
+                groupName = group.name,
+                isTriggered = group.is_triggered,
+                requirements = group.items,
+                roomDbId = roomDbId,
+                roomAlias = roomAlias,
+                playerName = playerName,
+                slotName = slotName,
+                countsByItem = countsByItem
+            )
+        }
+    }
+
+    private suspend fun evaluateCachedSlots(
+        db: AppDatabase,
+        slots: List<CachedTrackedSlotEntity>,
+        cachedGroups: List<CachedMilestoneGroupEntity>,
+        roomNameMap: Map<Int, String>
+    ): List<MilestoneGroupDisplay> {
+        val groupsBySlot = cachedGroups.groupBy { it.roomDbId to it.slotId }
+        val evaluatedGroups = mutableListOf<MilestoneGroupDisplay>()
+
+        for ((roomDbId, roomSlots) in slots.groupBy { it.roomDbId }) {
+            // Skip the per-room history tally entirely when no slot in it has milestones.
+            if (roomSlots.none { groupsBySlot.containsKey(it.roomDbId to it.slotId) }) continue
+
+            val itemCounts = loadItemCounts(db, roomDbId)
+
+            for (slot in roomSlots) {
+                val groups = groupsBySlot[slot.roomDbId to slot.slotId].orEmpty()
+                if (groups.isEmpty()) continue
+
+                val roomAlias = roomNameMap[roomDbId] ?: slot.roomAlias
+                val slotName = slot.playerAlias?.takeIf { it.isNotBlank() } ?: slot.playerName
+                val countsByItem = tallyForSlot(itemCounts, slot.slotId, slot.playerName, slotName)
+
+                for (group in groups) {
+                    evaluatedGroups += evaluateGroup(
+                        groupId = group.groupId,
+                        slotId = group.slotId,
+                        groupName = group.name,
+                        isTriggered = group.isTriggered,
+                        requirements = parseRequirements(group),
+                        roomDbId = roomDbId,
+                        roomAlias = roomAlias,
+                        playerName = slot.playerName,
+                        slotName = slotName,
+                        countsByItem = countsByItem
+                    )
+                }
+            }
+        }
+        return evaluatedGroups
+    }
+
+    /** Empty on a failed read, so progress falls back to the server's counts alone. */
+    private suspend fun loadItemCounts(db: AppDatabase, roomDbId: Int): List<RoomItemCount> =
+        try {
+            db.historyDao().getItemCountsForRoom(roomDbId)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to load item counts for room $roomDbId", e)
+            emptyList()
+        }
+
+    private fun parseRequirements(group: CachedMilestoneGroupEntity): List<ThresholdGroupItem> =
+        try {
+            gson.fromJson(group.itemsJson, itemListType) ?: emptyList()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to parse cached milestone items for group ${group.groupId}", e)
+            emptyList()
         }
 
     private fun refreshPrefs(context: Context) =
@@ -502,20 +585,17 @@ object MilestonesRepository {
     }
 
     private fun evaluateGroup(
-        group: CachedMilestoneGroupEntity,
+        groupId: Int,
+        slotId: Int,
+        groupName: String?,
+        isTriggered: Boolean,
+        requirements: List<ThresholdGroupItem>,
         roomDbId: Int,
         roomAlias: String,
+        playerName: String,
         slotName: String,
         countsByItem: Map<String, Int>
     ): MilestoneGroupDisplay {
-        val requirements: List<ThresholdGroupItem> = try {
-            gson.fromJson(group.itemsJson, itemListType) ?: emptyList()
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse cached milestone items for group ${group.groupId}", e)
-            emptyList()
-        }
-
-        val isTriggered = group.isTriggered
         var totalAcquired = 0
         var totalRequired = 0
 
@@ -573,15 +653,16 @@ object MilestonesRepository {
             (totalAcquired.toFloat() / totalRequired.toFloat()).coerceIn(0f, 1f)
         } else 0f
 
-        val displayName = group.name?.takeIf { it.isNotBlank() }
+        val displayName = groupName?.takeIf { it.isNotBlank() }
             ?: requirements.firstOrNull()?.let { "${it.quantity}× ${it.item_name}" }
             ?: "Milestone"
 
         return MilestoneGroupDisplay(
-            id = group.groupId,
+            id = groupId,
             roomDbId = roomDbId,
             roomAlias = roomAlias,
-            slotId = group.slotId,
+            slotId = slotId,
+            playerName = playerName,
             slotName = slotName,
             name = displayName,
             isTriggered = isTriggered,

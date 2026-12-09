@@ -22,6 +22,8 @@ import com.jones.aptracker.network.RoomWithTrackedSlots
 import com.jones.aptracker.network.readsAsWatched
 import com.jones.aptracker.repository.HistoryRepository
 import com.jones.aptracker.repository.HistorySyncManager
+import com.jones.aptracker.repository.MilestonesRepository
+import com.jones.aptracker.repository.MilestonesSnapshot
 import com.jones.aptracker.repository.SyncProgressState
 import com.jones.aptracker.repository.UserRepository
 import kotlinx.coroutines.CancellationException
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -335,6 +338,57 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
             .withRoomLabelsOnSharedNames(roomNames)
             .sorted()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // --- MILESTONES TAB ---
+    /** Bumped to re-read the milestone cache after a refresh or an edit made elsewhere. */
+    private val milestoneCacheVersion = MutableStateFlow(0)
+
+    /**
+     * Every tracked slot's milestone progress, null until the first local read lands. Re-read
+     * when history reloads, since plain-item progress is counted from local history. Filtering
+     * and sorting are left to the tab, as the Items and Hints tabs do theirs.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val milestoneSnapshot: StateFlow<MilestonesSnapshot?> = combine(_itemHistory, milestoneCacheVersion) { _, version -> version }
+        .mapLatest {
+            try {
+                MilestonesRepository.loadAllGroups(getApplication())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("HistoryViewModel", "Failed to read milestone progress", e)
+                MilestonesSnapshot(hasCache = true)
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _milestoneSort = MutableStateFlow(MilestoneSort.fromKey(prefs.getString("ui_milestone_sort", null)))
+    val milestoneSort: StateFlow<MilestoneSort> = _milestoneSort
+
+    fun setMilestoneSort(sort: MilestoneSort) {
+        _milestoneSort.value = sort
+        prefs.edit { putString("ui_milestone_sort", sort.key) }
+    }
+
+    /**
+     * Re-reads the milestone cache, then refreshes it from the server: always when [force], else
+     * only once it is older than the repository's staleness window. The cache is shared with the
+     * Milestones widget, whose sync-driven refresh is skipped when no widget is placed, so this
+     * tab keeps it fresh itself. The roster comes from [RosterCache] to skip a large re-fetch.
+     */
+    fun refreshMilestones(force: Boolean) {
+        milestoneCacheVersion.value++
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val roster = withContext(Dispatchers.IO) { RosterCache.load(app) }
+            val refreshed = if (force) {
+                MilestonesRepository.refreshCache(app, roster)
+            } else {
+                MilestonesRepository.refreshCacheIfStale(app, roster)
+            }
+            if (refreshed) milestoneCacheVersion.value++
+        }
+    }
 
     private val _actionMessage = MutableStateFlow<String?>(null)
     val actionMessage: StateFlow<String?> = _actionMessage

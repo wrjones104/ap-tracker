@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +65,8 @@ import com.jones.aptracker.network.ThresholdGroupItemRequest
 import com.jones.aptracker.network.CreateThresholdGroupRequest
 import com.jones.aptracker.network.AutocompleteOption
 import com.jones.aptracker.network.MilestoneTemplate
+import com.jones.aptracker.repository.MilestoneGroupDisplay
+import com.jones.aptracker.repository.MilestonesRepository
 import com.jones.aptracker.ui.theme.*
 import java.time.Duration
 import java.time.Instant
@@ -179,6 +182,25 @@ fun SlotDetailScreen(
 
     val thresholdGroups by userViewModel.thresholdGroups.collectAsState()
     val milestoneTemplates by userViewModel.milestoneTemplates.collectAsState()
+
+    // Keyed by group id. Recomputed from the groups just fetched, which carry the server's
+    // counts, rather than read from the widget cache, which may be minutes old.
+    val milestoneProgress by produceState(
+        initialValue = emptyMap<Int, MilestoneGroupDisplay>(),
+        thresholdGroups, currentRoom?.room_alias, slot?.player_name, slot?.player_alias
+    ) {
+        val roomAlias = currentRoom?.room_alias ?: return@produceState
+        val playerName = slot?.player_name ?: return@produceState
+        value = MilestonesRepository.evaluateSlotGroups(
+            context = context,
+            roomDbId = roomDbId,
+            roomAlias = roomAlias,
+            slotId = slotId,
+            playerName = playerName,
+            slotName = slot.player_alias?.takeIf { it.isNotBlank() } ?: playerName,
+            groups = thresholdGroups
+        ).associateBy { it.id }
+    }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -387,7 +409,7 @@ fun SlotDetailScreen(
                 if (thresholdGroups.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Tap Bookmark to save a group's items as a reusable template.",
+                        "Tap a group to see each item's progress. Tap Bookmark to save its items as a reusable template.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.Gray
                     )
@@ -421,6 +443,7 @@ fun SlotDetailScreen(
                             thresholdGroups.forEachIndexed { index, group ->
                                 ThresholdGroupRow(
                                     group = group,
+                                    progress = milestoneProgress[group.id],
                                     onEdit = {
                                         editingThresholdGroup = group
                                         showEditThresholdDialog = true
@@ -1356,16 +1379,28 @@ fun CheeseDropdownField(
     }
 }
 
+/**
+ * One milestone group. With [progress], shows a bar and count, and a tap swaps the
+ * requirement summary for a line per item. Null while progress is still being worked out.
+ */
 @Composable
 fun ThresholdGroupRow(
     group: ThresholdGroup,
+    progress: MilestoneGroupDisplay?,
     onEdit: (() -> Unit)? = null,
     onSaveAsTemplate: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
+    var isExpanded by rememberSaveable(group.id) { mutableStateOf(false) }
+    val canExpand = progress != null && progress.items.isNotEmpty()
     Row(
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = canExpand) { isExpanded = !isExpanded }
+            .padding(16.dp),
+        // Top while expanded, so the action icons stay by the name instead of floating
+        // halfway down a list of items.
+        verticalAlignment = if (isExpanded) Alignment.Top else Alignment.CenterVertically
     ) {
         Icon(Icons.Outlined.Notifications, null, modifier = Modifier.size(20.dp), tint = Color.Gray)
         Spacer(Modifier.width(16.dp))
@@ -1402,16 +1437,33 @@ fun ThresholdGroupRow(
                     }
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            val itemsText = group.items.joinToString(", ") { item ->
-                val groupSuffix = if (item.is_group) " (Group)" else ""
-                "${item.quantity}× ${item.item_name}$groupSuffix"
+            if (progress != null) {
+                Spacer(Modifier.height(6.dp))
+                MilestoneProgressLine(progress) {
+                    if (canExpand) {
+                        Icon(
+                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (isExpanded) "Hide items" else "Show items",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
-            Text(
-                itemsText,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.Gray
-            )
+            Spacer(Modifier.height(4.dp))
+            if (isExpanded && progress != null) {
+                MilestoneItemLines(progress.items, modifier = Modifier.padding(top = 4.dp))
+            } else {
+                val itemsText = group.items.joinToString(", ") { item ->
+                    val groupSuffix = if (item.is_group) " (Group)" else ""
+                    "${item.quantity}× ${item.item_name}$groupSuffix"
+                }
+                Text(
+                    itemsText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.Gray
+                )
+            }
         }
         if (!group.is_triggered && onEdit != null) {
             IconButton(onClick = onEdit) {

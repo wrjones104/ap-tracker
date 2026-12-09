@@ -81,9 +81,9 @@ object MilestonesWidgetUpdater {
         val appContext = context.applicationContext
         scope.launch {
             try {
-                if (hasPlacedWidgets(appContext)) {
-                    MilestonesRepository.refreshSlot(appContext, roomDbId, slotId)
-                }
+                // Unconditional, unlike the full refresh: the Activity Milestones tab reads the
+                // same cache, so an edit has to land there even with no widget placed.
+                MilestonesRepository.refreshSlot(appContext, roomDbId, slotId)
                 update(appContext)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to refresh milestones for room $roomDbId slot $slotId", e)
