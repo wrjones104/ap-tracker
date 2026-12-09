@@ -125,6 +125,11 @@ internal data class RoomSlotGroup(
     val isAllFinished: Boolean get() = visibleSlots.isEmpty() && finishedCount > 0
 }
 
+/** The green every surface uses for "done": finished slots, complete milestones. */
+@Composable
+internal fun finishedGreen(): Color =
+    if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF0E8A0E)
+
 /**
  * A room's active/finished makeup: a proportional bar and a plain-language count.
  *
@@ -136,8 +141,7 @@ internal data class RoomSlotGroup(
 internal fun RoomSlotProgress(trackedLabel: String, activeCount: Int, finishedCount: Int) {
     val total = activeCount + finishedCount
 
-    val isDark = isSystemInDarkTheme()
-    val finishedColor = if (isDark) Color(0xFF81C784) else Color(0xFF0E8A0E)
+    val finishedColor = finishedGreen()
     val allFinished = total > 0 && activeCount == 0
 
     // [trackedLabel] is how much of the room is being watched at all; the rest is how
@@ -280,8 +284,7 @@ fun SlotRow(
     isCheeseConnected: Boolean,
     onClick: () -> Unit
 ) {
-    val isDark = isSystemInDarkTheme()
-    val finishedColor = if (isDark) Color(0xFF81C784) else Color(0xFF0E8A0E)
+    val finishedColor = finishedGreen()
     val metrics = LocalLayoutMetrics.current
 
     // A flat row rather than a card. These now render *inside* the room card on the

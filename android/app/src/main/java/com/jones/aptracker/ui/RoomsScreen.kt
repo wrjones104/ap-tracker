@@ -19,6 +19,7 @@ import com.jones.aptracker.data.FinishedResolver
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
@@ -886,7 +887,15 @@ private fun RoomCard(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f).padding(vertical = metrics.cardHeaderVertical)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = room.alias, style = MaterialTheme.typography.titleMedium)
+                        // Weighted without fill so the pill is measured first and keeps its
+                        // width; unweighted, a long alias squeezed it into a thin strip.
+                        Text(
+                            text = room.alias,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
                         if (room.is_suspended) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Box(
@@ -913,7 +922,9 @@ private fun RoomCard(
                                     Text(
                                         text = "Suspended",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }

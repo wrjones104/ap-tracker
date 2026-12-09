@@ -616,23 +616,13 @@ private fun StandardMilestonesLayout(
     }
 }
 
-/**
- * One requirement as "Name (2/3)".
- *
- * Item-group requirements are resolved server-side against the datapackage, so the client cannot
- * count them; those render as an em dash rather than a confident and wrong 0.
- */
+/** One requirement as "Name (2/3)". */
 private fun formatItemProgress(
     item: MilestoneItemProgress,
     showGroupSuffix: Boolean = false
 ): String {
     val suffix = if (showGroupSuffix && item.isGroup) " (Group)" else ""
-    val progress = if (item.isIndeterminate) {
-        "—"
-    } else {
-        "${item.quantityAcquired}/${item.quantityRequired}"
-    }
-    return "${item.itemName}$suffix ($progress)"
+    return "${item.itemName}$suffix (${item.progressLabel})"
 }
 
 @Composable

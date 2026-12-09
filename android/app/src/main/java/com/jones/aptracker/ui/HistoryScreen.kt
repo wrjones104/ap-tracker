@@ -25,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -134,6 +133,82 @@ private const val STATUS_ICON_ID = "finishedStatusIcon"
 /** Inline-content key for the watched-slot eye in a history row's main text. */
 private const val WATCH_ICON_ID = "watchedSlotIcon"
 
+private const val MILESTONES_PAGE = 2
+
+/** The room chip and slot chips shared by every Activity tab. */
+@Composable
+internal fun ActivityFilterRow(
+    historyViewModel: HistoryViewModel,
+    showRoomFilter: Boolean,
+    players: List<PlayerDisplayInfo>,
+    allLabel: String
+) {
+    val historyFilter by historyViewModel.historyFilter.collectAsState()
+    val availableRooms by historyViewModel.availableRooms.collectAsState()
+    val selectedPlayer by historyViewModel.selectedPlayerFilter.collectAsState()
+    val useCondensed by historyViewModel.useCondensed.collectAsState()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // 1. Room Filter
+        if (showRoomFilter) {
+            RoomFilterChip(
+                currentFilter = historyFilter,
+                availableRooms = availableRooms,
+                onFilterSelected = { historyViewModel.setHistoryFilter(it) }
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Box(
+                modifier = Modifier
+                    .height(32.dp)
+                    .width(1.dp)
+                    .padding(vertical = 4.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+
+        // 2. Slot chips
+        if (players.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                item {
+                    FilterChip(
+                        selected = selectedPlayer == null,
+                        onClick = { historyViewModel.onPlayerFilterSelected(null) },
+                        label = { Text(allLabel) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    )
+                }
+                items(players) { playerInfo ->
+                    FilterChip(
+                        selected = playerInfo.key == selectedPlayer,
+                        onClick = { historyViewModel.onPlayerFilterSelected(playerInfo.key) },
+                        label = {
+                            val name = getDisplayName(playerInfo.originalName, playerInfo.alias, useCondensed)
+                            Text(playerInfo.roomLabel?.let { "$name · $it" } ?: name)
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
 // --- 1. THE REUSABLE CONTENT ---
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -177,7 +252,7 @@ fun HistoryContent(
 
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val pagerState = rememberPagerState(pageCount = { 2 })
+    val pagerState = rememberPagerState(pageCount = { 3 })
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -202,6 +277,14 @@ fun HistoryContent(
         }
     }
 
+    // Refreshes a stale cache on each visit. Edits made elsewhere need no help: every cache
+    // write already reaches the tab through MilestonesRepository.cacheVersion.
+    LaunchedEffect(pagerState.currentPage) {
+        if (pagerState.currentPage == MILESTONES_PAGE) {
+            historyViewModel.refreshMilestones(force = false)
+        }
+    }
+
     LaunchedEffect(selectedItem) {
         val item = selectedItem
         val game = item?.receivingGame
@@ -213,11 +296,19 @@ fun HistoryContent(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        val swipeRefreshState = rememberSwipeRefreshState(isRefreshing = isLoading)
+        val isRefreshingMilestones by historyViewModel.isRefreshingMilestones.collectAsState()
+        val swipeRefreshState = rememberSwipeRefreshState(
+            isRefreshing = isLoading || (pagerState.currentPage == MILESTONES_PAGE && isRefreshingMilestones)
+        )
 
         SwipeRefresh(
             state = swipeRefreshState,
-            onRefresh = { historyViewModel.refreshAllHistory(userInitiated = true) },
+            onRefresh = {
+                historyViewModel.refreshAllHistory(
+                    userInitiated = true,
+                    refreshMilestones = pagerState.currentPage == MILESTONES_PAGE
+                )
+            },
             modifier = Modifier.fillMaxSize()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -251,7 +342,7 @@ fun HistoryContent(
 
                 // --- TABS ---
                 TabRow(selectedTabIndex = pagerState.currentPage) {
-                    listOf("Items", "Hints").forEachIndexed { index, title ->
+                    listOf("Items", "Hints", "Milestones").forEachIndexed { index, title ->
                         Tab(
                             selected = pagerState.currentPage == index,
                             onClick = { coroutineScope.launch { pagerState.animateScrollToPage(index) } },
@@ -287,6 +378,12 @@ fun HistoryContent(
                             showRoomFilter = showRoomFilter,
                             showIgnoredItems = showIgnoredItems
                         )
+                        MILESTONES_PAGE -> MilestonesTab(
+                            historyViewModel = historyViewModel,
+                            searchQuery = searchQuery,
+                            showRoomFilter = showRoomFilter,
+                            onGroupClick = { roomDbId, slotId -> onNavigateToSlotDetail?.invoke(roomDbId, slotId) }
+                        )
                     }
                 }
             }
@@ -321,6 +418,7 @@ fun HistoryContent(
                 showIgnoredItems = showIgnoredItems,
                 onShowIgnoredItemsChange = { historyViewModel.setShowIgnoredItems(it) },
                 isHintTabSelected = pagerState.currentPage == 1,
+                isMilestonesTabSelected = pagerState.currentPage == MILESTONES_PAGE,
                 onDismiss = { showFilterSheet = false }
             )
         }
@@ -428,6 +526,8 @@ fun HistoryFilterSheet(
     onShowIgnoredItemsChange: (Boolean) -> Unit,
 
     isHintTabSelected: Boolean,
+    /** Hides the item-only controls, which nothing on the Milestones tab responds to. */
+    isMilestonesTabSelected: Boolean,
     onDismiss: () -> Unit
 ) {
     Column(
@@ -443,53 +543,54 @@ fun HistoryFilterSheet(
             modifier = Modifier.padding(bottom = 16.dp)
         )
 
-        // --- NEW: Item Types Section ---
-        Text(
-            text = "Item Types",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(bottom = 8.dp),
-            color = MaterialTheme.colorScheme.primary
-        )
-        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-        androidx.compose.foundation.layout.FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = showProgression,
-                onClick = { onShowProgressionChange(!showProgression) },
-                label = { Text("Progression") },
-                leadingIcon = if (showProgression) {
-                    { Icon(Icons.Default.Check, null) }
-                } else null
+        if (!isMilestonesTabSelected) {
+            Text(
+                text = "Item Types",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(bottom = 8.dp),
+                color = MaterialTheme.colorScheme.primary
             )
-            FilterChip(
-                selected = showUseful,
-                onClick = { onShowUsefulChange(!showUseful) },
-                label = { Text("Useful") },
-                leadingIcon = if (showUseful) {
-                    { Icon(Icons.Default.Check, null) }
-                } else null
-            )
-            FilterChip(
-                selected = showFiller,
-                onClick = { onShowFillerChange(!showFiller) },
-                label = { Text("Filler") },
-                leadingIcon = if (showFiller) {
-                    { Icon(Icons.Default.Check, null) }
-                } else null
-            )
-            FilterChip(
-                selected = showTrap,
-                onClick = { onShowTrapChange(!showTrap) },
-                label = { Text("Trap") },
-                leadingIcon = if (showTrap) {
-                    { Icon(Icons.Default.Check, null) }
-                } else null
-            )
-        }
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = showProgression,
+                    onClick = { onShowProgressionChange(!showProgression) },
+                    label = { Text("Progression") },
+                    leadingIcon = if (showProgression) {
+                        { Icon(Icons.Default.Check, null) }
+                    } else null
+                )
+                FilterChip(
+                    selected = showUseful,
+                    onClick = { onShowUsefulChange(!showUseful) },
+                    label = { Text("Useful") },
+                    leadingIcon = if (showUseful) {
+                        { Icon(Icons.Default.Check, null) }
+                    } else null
+                )
+                FilterChip(
+                    selected = showFiller,
+                    onClick = { onShowFillerChange(!showFiller) },
+                    label = { Text("Filler") },
+                    leadingIcon = if (showFiller) {
+                        { Icon(Icons.Default.Check, null) }
+                    } else null
+                )
+                FilterChip(
+                    selected = showTrap,
+                    onClick = { onShowTrapChange(!showTrap) },
+                    label = { Text("Trap") },
+                    leadingIcon = if (showTrap) {
+                        { Icon(Icons.Default.Check, null) }
+                    } else null
+                )
+            }
 
-        HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+            HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+        }
 
         // Toggle 1: Show Original Slot Name
         val showOriginalNames = !useCondensed
@@ -537,7 +638,7 @@ fun HistoryFilterSheet(
                     style = MaterialTheme.typography.bodyLarge
                 )
                 Text(
-                    text = "Include items/hints for players who have already completed their goal.",
+                    text = "Include items, hints and milestones for players who have already completed their goal.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -581,33 +682,35 @@ fun HistoryFilterSheet(
             }
         }
 
-        HorizontalDivider()
+        if (!isMilestonesTabSelected) {
+            HorizontalDivider()
 
-        // Toggle 4: Ignored Items
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onShowIgnoredItemsChange(!showIgnoredItems) }
-                .padding(vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Show Ignored Items",
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Text(
-                    text = "Include items/hints that match your ignore list.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            // Toggle 4: Ignored Items
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onShowIgnoredItemsChange(!showIgnoredItems) }
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Show Ignored Items",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        text = "Include items/hints that match your ignore list.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = showIgnoredItems,
+                    onCheckedChange = onShowIgnoredItemsChange,
+                    modifier = Modifier.padding(start = 16.dp)
                 )
             }
-            Switch(
-                checked = showIgnoredItems,
-                onCheckedChange = onShowIgnoredItemsChange,
-                modifier = Modifier.padding(start = 16.dp)
-            )
         }
 
         Spacer(Modifier.height(24.dp))
@@ -982,8 +1085,7 @@ fun ItemHistoryTab(
         dateFormatPreset.getFormatter(isDetail = false)
     }
 
-    val isDark = isSystemInDarkTheme()
-    val finishedColor = if (isDark) Color(0xFF81C784) else Color(0xFF0E8A0E)
+    val finishedColor = finishedGreen()
 
     // Filter Logic
     val itemsToShow = remember(
@@ -1036,65 +1138,12 @@ fun ItemHistoryTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 1. Room Filter
-            if (showRoomFilter) {
-                RoomFilterChip(
-                    currentFilter = historyFilter,
-                    availableRooms = availableRooms,
-                    onFilterSelected = { historyViewModel.setHistoryFilter(it) }
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Box(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .width(1.dp)
-                        .padding(vertical = 4.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-            }
-
-            // 2. Slot Chips
-            if (availablePlayers.isNotEmpty()) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    item {
-                        FilterChip(
-                            selected = selectedPlayer == null,
-                            onClick = { historyViewModel.onPlayerFilterSelected(null) },
-                            label = { Text("All Slots") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        )
-                    }
-                    items(availablePlayers) { playerInfo ->
-                        FilterChip(
-                            selected = playerInfo.key == selectedPlayer,
-                            onClick = { historyViewModel.onPlayerFilterSelected(playerInfo.key) },
-                            label = {
-                                val name = getDisplayName(playerInfo.originalName, playerInfo.alias, useCondensed)
-                                Text(playerInfo.roomLabel?.let { "$name · $it" } ?: name)
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        )
-                    }
-                }
-            }
-        }
+        ActivityFilterRow(
+            historyViewModel = historyViewModel,
+            showRoomFilter = showRoomFilter,
+            players = availablePlayers,
+            allLabel = "All Slots"
+        )
 
         if (itemsToShow.isEmpty() && !historyViewModel.isLoading.collectAsState().value) {
             val selectedPlayerInfo = availablePlayers.find { it.key == selectedPlayer }
@@ -1458,66 +1507,12 @@ fun HintHistoryTab(
 
     Column(modifier = Modifier.fillMaxSize()) {
 
-        // Filter Row (Room Chip + Player Chips) ---
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 1. Room Filter
-            if (showRoomFilter) {
-                RoomFilterChip(
-                    currentFilter = historyFilter,
-                    availableRooms = availableRooms,
-                    onFilterSelected = { historyViewModel.setHistoryFilter(it) }
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Box(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .width(1.dp)
-                        .padding(vertical = 4.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-            }
-
-            // 2. Player Chips
-            if (availablePlayers.isNotEmpty()) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    item {
-                        FilterChip(
-                            selected = selectedPlayer == null,
-                            onClick = { historyViewModel.onPlayerFilterSelected(null) },
-                            label = { Text("All") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        )
-                    }
-                    items(availablePlayers) { playerInfo ->
-                        FilterChip(
-                            selected = playerInfo.key == selectedPlayer,
-                            onClick = { historyViewModel.onPlayerFilterSelected(playerInfo.key) },
-                            label = {
-                                val name = getDisplayName(playerInfo.originalName, playerInfo.alias, useCondensed)
-                                Text(playerInfo.roomLabel?.let { "$name · $it" } ?: name)
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        )
-                    }
-                }
-            }
-        }
+        ActivityFilterRow(
+            historyViewModel = historyViewModel,
+            showRoomFilter = showRoomFilter,
+            players = availablePlayers,
+            allLabel = "All"
+        )
 
         if (filteredHintsForYou.isEmpty() && filteredHintsByYou.isEmpty() && !historyViewModel.isLoading.collectAsState().value) {
             Box(

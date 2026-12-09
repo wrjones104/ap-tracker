@@ -22,6 +22,8 @@ import com.jones.aptracker.network.RoomWithTrackedSlots
 import com.jones.aptracker.network.readsAsWatched
 import com.jones.aptracker.repository.HistoryRepository
 import com.jones.aptracker.repository.HistorySyncManager
+import com.jones.aptracker.repository.MilestonesRepository
+import com.jones.aptracker.repository.MilestonesSnapshot
 import com.jones.aptracker.repository.SyncProgressState
 import com.jones.aptracker.repository.UserRepository
 import kotlinx.coroutines.CancellationException
@@ -34,7 +36,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
@@ -335,6 +339,84 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
             .withRoomLabelsOnSharedNames(roomNames)
             .sorted()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // --- MILESTONES TAB ---
+    /**
+     * Every tracked slot's milestone progress, null until the first local read lands. Re-read on
+     * every cache write, from any source, and whenever history reloads, since plain-item progress
+     * is counted from local history. A failed read reports no cache, so the tab offers a retry
+     * rather than telling the user they have no milestones. Filtering and sorting are left to
+     * the tab, as the Items and Hints tabs do theirs.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val milestoneSnapshot: StateFlow<MilestonesSnapshot?> =
+        combine(_itemHistory, MilestonesRepository.cacheVersion) { _, version -> version }
+            .mapLatest {
+                try {
+                    MilestonesRepository.loadAllGroups(getApplication())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e("HistoryViewModel", "Failed to read milestone progress", e)
+                    MilestonesSnapshot(hasCache = false)
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** In-flight refreshes this ViewModel started; a count, since a visit and a pull can overlap. */
+    private val milestoneRefreshes = MutableStateFlow(0)
+
+    /** This screen's own refreshes, which the pull-to-refresh spinner follows. */
+    val isRefreshingMilestones: StateFlow<Boolean> = milestoneRefreshes
+        .map { it > 0 }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    /**
+     * Any refresh, including one a sync or the widget started, which the tab's loading state
+     * follows: losing the refresh lock to one of those must read as loading, not as a failure.
+     */
+    val isMilestoneCacheLoading: StateFlow<Boolean> =
+        combine(milestoneRefreshes, MilestonesRepository.isRefreshing) { own, any -> own > 0 || any }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    private val _milestoneSort = MutableStateFlow(MilestoneSort.fromKey(prefs.getString("ui_milestone_sort", null)))
+    val milestoneSort: StateFlow<MilestoneSort> = _milestoneSort
+
+    fun setMilestoneSort(sort: MilestoneSort) {
+        _milestoneSort.value = sort
+        prefs.edit { putString("ui_milestone_sort", sort.key) }
+    }
+
+    /**
+     * Refreshes the milestone cache from the server: always when [force] or when nothing has been
+     * cached yet, else only once it is older than the repository's staleness window. The cache is
+     * shared with the Milestones widget, whose sync-driven refresh is skipped when no widget is
+     * placed, so this tab keeps it fresh itself.
+     *
+     * Pass [trackedRooms] when a fresh roster is in hand. Otherwise the one saved by the last
+     * roster load is used to skip a large re-fetch, so a slot tracked since then shows up with
+     * the next refresh that has a fresh roster.
+     */
+    fun refreshMilestones(force: Boolean, trackedRooms: List<RoomWithTrackedSlots>? = null) {
+        // Counted before launching, so a cold tab's first frame shows loading, not the failure.
+        milestoneRefreshes.update { it + 1 }
+        viewModelScope.launch {
+            try {
+                val app = getApplication<Application>()
+                val roster = trackedRooms ?: withContext(Dispatchers.IO) { RosterCache.load(app) }
+                // With nothing cached, a recent failure must not hold the staleness gate shut:
+                // this is someone looking at an empty tab, not a push storm.
+                val hasCache = withContext(Dispatchers.IO) { MilestonesRepository.hasCompletedRefresh(app) }
+                if (force || !hasCache) {
+                    MilestonesRepository.refreshCache(app, roster)
+                } else {
+                    MilestonesRepository.refreshCacheIfStale(app, roster)
+                }
+            } finally {
+                milestoneRefreshes.update { it - 1 }
+            }
+        }
+    }
 
     private val _actionMessage = MutableStateFlow<String?>(null)
     val actionMessage: StateFlow<String?> = _actionMessage
@@ -697,10 +779,17 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
      * @param userInitiated True only for the History screen's pull-to-refresh. It is the one
      * caller that also re-downloads every hint, as a repair path for local hints (#411).
      */
-    fun refreshAllHistory(userInitiated: Boolean = false) {
+    /**
+     * [refreshMilestones] refreshes the milestone cache with the roster this call fetches, rather
+     * than racing it with the saved one, which would write the old slot list back into the cache.
+     */
+    fun refreshAllHistory(userInitiated: Boolean = false, refreshMilestones: Boolean = false) {
         Log.d("HistoryViewModel", "Triggering refresh for Room ID: ${currentRoomId ?: "Global"}")
         refreshJob?.cancel()
         reloadJob?.cancel()
+        // Holds the pull spinner from the pull until the roster arrives and the milestone
+        // refresh takes over, or until this refresh fails before getting that far.
+        if (refreshMilestones) milestoneRefreshes.update { it + 1 }
         refreshJob = viewModelScope.launch {
             errorMessage.value = null
 
@@ -717,6 +806,7 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
                 val trackedRooms = RetrofitClient.instance.getUserTrackedSlots()
                 applyRoster(trackedRooms, fromNetwork = true)
                 RosterCache.saveUnlessLoggingOut(getApplication(), trackedRooms)
+                if (refreshMilestones) refreshMilestones(force = true, trackedRooms = trackedRooms)
 
                 // --- STEP 1.5: Re-align currentRoomId if the room's server database ID changed ---
                 var targetRoomId = currentRoomId
@@ -763,6 +853,9 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
             } finally {
                 isLoading.value = false
             }
+        }
+        if (refreshMilestones) {
+            refreshJob?.invokeOnCompletion { milestoneRefreshes.update { it - 1 } }
         }
     }
 

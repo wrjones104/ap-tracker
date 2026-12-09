@@ -5,6 +5,7 @@ import android.util.Log
 import com.google.firebase.messaging.FirebaseMessaging
 import com.jones.aptracker.data.RosterCache
 import com.jones.aptracker.database.AppDatabase
+import com.jones.aptracker.repository.MilestonesRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,6 +49,7 @@ object SessionManager {
                 appDatabase.clearAllTables()
                 RetrofitClient.clearHttpCache()
                 RosterCache.clear(appContext)
+                MilestonesRepository.clearCacheState(appContext)
 
                 _logoutEvent.emit(reason)
 
