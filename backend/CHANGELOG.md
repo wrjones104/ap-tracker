@@ -10,6 +10,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 > This file is generated from `backend/app/data/changelog.json`.
 
+## [1.19.1] - 2026-12-09
+
+_Logout and Milestone Fixes_
+
+> **GitHub Release Copy-Paste:**
+> ```markdown
+> ### Fixed
+> - `POST /auth/logout`, the path both apps call, revokes the token; it answered 404, so tokens outlived logout (#519). `/logout` is unchanged. PR #536.
+> - Single create and `PUT` of a milestone group run `mark_already_satisfied`, so a group the slot already meets no longer fires a stale push; the reply carries `is_triggered` (#521). PR #536.
+> - The Cheese claim-conflict push is built and sent per platform on its own Firebase app, so iOS devices receive it (#520). PR #536.
+>
+> ### Changed
+> - The landing page server-renders its stats and What's New cards. Stats cover the 90-day retention window and refresh in the background; `/api/public/stats` adds `window_days`. PR #539.
+> - Migration `c7a2e5b48f16` drops the redundant `ix_datapackage_cache_checksum` index `CONCURRENTLY`; `_checksum_entity_uc` serves those lookups (#534). PR #535.
+>
+> ### Compatibility
+> - iOS: additive. `/auth/logout` returns 200, a group created onto items already held returns `is_triggered: true`, and iOS devices start getting the `conflict` push. `iOS_DEVELOPER_GUIDE.md` is updated.
+> - Android: no impact. `MIN_APP_VERSION` unchanged.
+> ```
+
+### Changed
+- **Faster Home Page**: Home page stats load with the page and cover the last 90 days. PR #539.
+
+### Fixed
+- **Logging Out Ends the Session**: Logout revokes the sign-in on the server instead of only clearing it on the phone. PR #536.
+- **No Stale Milestone Alerts**: Creating or editing a group the slot already meets no longer fires a "milestone reached" alert later. PR #536.
+- **Claim Alerts Reach iPhones**: The Cheese Tracker claim-conflict alert is sent to iOS devices too. PR #536.
+
+---
+
 ## [1.19.0] - 2026-11-03
 
 _Old Game Data Clears Out_
