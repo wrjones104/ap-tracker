@@ -22,7 +22,7 @@ class HistoryRepository(
     private val hintDao: HintDao,
     private val context: android.content.Context
 ) {
-    private val prefs = context.getSharedPreferences("ap_tracker_sync_watermarks", android.content.Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(SYNC_WATERMARKS_PREFS, android.content.Context.MODE_PRIVATE)
     private val syncMutex = Mutex()
     suspend fun getHistoryForRoom(roomId: Int): List<HistoryItemEntity> {
         return historyDao.getHistoryForRoom(roomId)
@@ -474,8 +474,7 @@ class HistoryRepository(
             historyDao.deleteAllHistory()
             hintDao.deleteAllHints()
             
-            // Clear all watermarks from SharedPreferences but preserve v21 cleared flag
-            prefs.edit().clear().putBoolean("watermarks_cleared_v21", true).apply()
+            clearSyncWatermarks(context)
             Log.d("PRUNING", "Cleared all SharedPreferences watermarks.")
         } catch (e: Exception) {
             Log.e("PRUNING", "Failed to clear all history: ${e.message}", e)
@@ -514,8 +513,20 @@ class HistoryRepository(
     }
 
     companion object {
+        private const val SYNC_WATERMARKS_PREFS = "ap_tracker_sync_watermarks"
+        private const val KEY_WATERMARKS_CLEARED_V21 = "watermarks_cleared_v21"
+
         // How long a push waits for a running sync before syncing instead (applyPushPayload).
         private const val PUSH_LOCK_WAIT_MS = 1_000L
+
+        fun clearSyncWatermarks(context: android.content.Context) {
+            context.applicationContext
+                .getSharedPreferences(SYNC_WATERMARKS_PREFS, android.content.Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .putBoolean(KEY_WATERMARKS_CLEARED_V21, true)
+                .commit()
+        }
 
         @Volatile
         private var INSTANCE: HistoryRepository? = null

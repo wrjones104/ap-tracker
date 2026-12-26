@@ -5,6 +5,7 @@ import android.util.Log
 import com.google.firebase.messaging.FirebaseMessaging
 import com.jones.aptracker.data.RosterCache
 import com.jones.aptracker.database.AppDatabase
+import com.jones.aptracker.repository.HistoryRepository
 import com.jones.aptracker.repository.MilestonesRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +48,9 @@ object SessionManager {
             tokenInvalidation = CoroutineScope(Dispatchers.IO).launch {
                 tokenManager.deleteToken()
                 appDatabase.clearAllTables()
+                // Hints read their sync cursor from SharedPreferences rather than Room; leaving
+                // watermarks behind makes relogin skip every pre-logout hint.
+                HistoryRepository.clearSyncWatermarks(appContext)
                 RetrofitClient.clearHttpCache()
                 RosterCache.clear(appContext)
                 MilestonesRepository.clearCacheState(appContext)

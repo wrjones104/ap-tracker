@@ -84,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jones.aptracker.network.IgnoreItem
 import com.jones.aptracker.network.AutocompleteOption
+import com.jones.aptracker.network.WhitelistItem
 
 // Enum for Sorting Options
 enum class IgnoreSortOption(val label: String) {
@@ -100,6 +101,7 @@ fun IgnoreListScreen(
     onBackClick: () -> Unit
 ) {
     val ignoreList by userViewModel.ignoreList.collectAsState()
+    val whitelist by userViewModel.whitelist.collectAsState()
     val knownGames by userViewModel.knownGames.collectAsState()
 
     // --- Search & Sort State ---
@@ -144,6 +146,7 @@ fun IgnoreListScreen(
     // Fetch data on enter
     LaunchedEffect(Unit) {
         userViewModel.fetchIgnoreList()
+        userViewModel.fetchWhitelist()
         userViewModel.fetchKnownGames()
     }
 
@@ -231,9 +234,18 @@ fun IgnoreListScreen(
                     ) {
                         items(processedList, key = { it.id }) { item ->
                             val isSelected = selectedIds.contains(item.id)
+                            val whitelistConflicts = remember(item, whitelist) {
+                                findConflictingWhitelistRules(
+                                    ignoreItemName = item.itemName,
+                                    ignoreGameName = item.gameName,
+                                    ignoreIsGroup = item.isGroup,
+                                    whitelist = whitelist
+                                )
+                            }
 
                             IgnoreItemCard(
                                 item = item,
+                                whitelistConflicts = whitelistConflicts,
                                 isSelectionMode = isSelectionMode,
                                 isSelected = isSelected,
                                 onClick = {
@@ -315,6 +327,7 @@ fun IgnoreListScreen(
             IgnoreRuleSheet(
                 existingItem = editingItem,
                 knownGames = knownGames,
+                whitelist = whitelist,
                 onDismiss = {
                     showSheet = false
                     editingItem = null
@@ -444,6 +457,7 @@ fun EmptyStateView(message: String, subMessage: String) {
 @Composable
 fun IgnoreItemCard(
     item: IgnoreItem,
+    whitelistConflicts: List<WhitelistItem> = emptyList(),
     isSelectionMode: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit,
@@ -526,6 +540,24 @@ fun IgnoreItemCard(
                         }
                     }
                 }
+                val conflictWarning = formatWhitelistConflictWarning(item.gameName, whitelistConflicts)
+                if (conflictWarning != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = conflictWarning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
             }
 
             if (isSelectionMode) {
@@ -595,6 +627,7 @@ fun SelectionTopAppBar(
 fun IgnoreRuleSheet(
     existingItem: IgnoreItem?,
     knownGames: List<String>,
+    whitelist: List<WhitelistItem> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (String, String?, Boolean) -> Unit,
     userViewModel: UserViewModel = viewModel()
@@ -851,6 +884,39 @@ fun IgnoreRuleSheet(
             }
         }
 
+        val finalGame = if (selectedTypeIndex == 1) selectedGame?.trim()?.ifBlank { null } else null
+        val isGroup = selectedTypeIndex == 1 && selectedIgnoreCategory == 1
+        val sheetConflicts = remember(itemName, finalGame, isGroup, whitelist) {
+            findConflictingWhitelistRules(itemName, finalGame, isGroup, whitelist)
+        }
+        val sheetConflictWarning = formatWhitelistConflictWarning(finalGame, sheetConflicts)
+        if (sheetConflictWarning != null) {
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.errorContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = "$sheetConflictWarning. Whitelisted items always notify and override ignore rules.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(16.dp))
 
         Row(
@@ -861,8 +927,6 @@ fun IgnoreRuleSheet(
             Spacer(Modifier.width(8.dp))
             Button(
                 onClick = {
-                    val finalGame = if (selectedTypeIndex == 1) selectedGame?.trim()?.ifBlank { null } else null
-                    val isGroup = selectedTypeIndex == 1 && selectedIgnoreCategory == 1
                     onConfirm(itemName.trim(), finalGame, isGroup)
                 },
                 enabled = itemName.isNotBlank() && (selectedTypeIndex == 0 || selectedGame != null)
