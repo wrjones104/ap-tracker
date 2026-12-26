@@ -58,7 +58,6 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.NotificationsPaused
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material3.Button
@@ -992,29 +991,10 @@ fun HistoryDetailSheet(
                     Spacer(Modifier.height(4.dp))
 
                     if (item.isWhitelisted) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.errorContainer
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Warning,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Text(
-                                    text = "This item matches a rule on your Whitelist, which overrides your Ignore List. Remove it from your Whitelist to stop notifications.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                            }
-                        }
+                        WhitelistWarningBanner(
+                            text = "This item matches a rule on your Whitelist, which overrides your Ignore List. Remove it from your Whitelist to stop notifications.",
+                            isError = true
+                        )
                         Spacer(Modifier.height(8.dp))
                     }
 

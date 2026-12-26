@@ -234,18 +234,17 @@ fun IgnoreListScreen(
                     ) {
                         items(processedList, key = { it.id }) { item ->
                             val isSelected = selectedIds.contains(item.id)
-                            val whitelistConflicts = remember(item, whitelist) {
-                                findConflictingWhitelistRules(
-                                    ignoreItemName = item.itemName,
-                                    ignoreGameName = item.gameName,
-                                    ignoreIsGroup = item.isGroup,
-                                    whitelist = whitelist
+                            val whitelistWarning = remember(item, whitelist) {
+                                describeWhitelistConflicts(
+                                    item.itemName,
+                                    item.gameName,
+                                    findConflictingWhitelistRules(item.itemName, item.gameName, item.isGroup, whitelist)
                                 )
                             }
 
                             IgnoreItemCard(
                                 item = item,
-                                whitelistConflicts = whitelistConflicts,
+                                whitelistWarning = whitelistWarning,
                                 isSelectionMode = isSelectionMode,
                                 isSelected = isSelected,
                                 onClick = {
@@ -455,9 +454,9 @@ fun EmptyStateView(message: String, subMessage: String) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun IgnoreItemCard(
+internal fun IgnoreItemCard(
     item: IgnoreItem,
-    whitelistConflicts: List<WhitelistItem> = emptyList(),
+    whitelistWarning: WhitelistConflictWarning?,
     isSelectionMode: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit,
@@ -540,21 +539,25 @@ fun IgnoreItemCard(
                         }
                     }
                 }
-                val conflictWarning = formatWhitelistConflictWarning(item.gameName, whitelistConflicts)
-                if (conflictWarning != null) {
+                if (whitelistWarning != null) {
+                    val warningColor = if (whitelistWarning.overridesWholeRule) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Default.Warning,
+                            imageVector = if (whitelistWarning.overridesWholeRule) Icons.Default.Warning else Icons.Default.Info,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = warningColor,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = conflictWarning,
+                            text = whitelistWarning.text,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
+                            color = warningColor
                         )
                     }
                 }
@@ -622,6 +625,28 @@ fun SelectionTopAppBar(
     )
 }
 
+@Composable
+internal fun WhitelistWarningBanner(text: String, isError: Boolean, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.small,
+        color = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (isError) Icons.Default.Warning else Icons.Default.Info,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(text = text, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun IgnoreRuleSheet(
@@ -670,6 +695,28 @@ fun IgnoreRuleSheet(
             list
         } else {
             list.filter { it.name.contains(itemQuery, ignoreCase = true) }
+        }
+    }
+
+    val finalGame = if (selectedTypeIndex == 1) selectedGame?.trim()?.ifBlank { null } else null
+    val isGroup = selectedTypeIndex == 1 && selectedIgnoreCategory == 1
+    val hasCompleteScope = selectedTypeIndex == 0 || selectedGame != null
+    val whitelistWarning = remember(itemName, finalGame, isGroup, hasCompleteScope, whitelist) {
+        // Without a game yet, a null game would be checked as a global rule.
+        if (!hasCompleteScope) return@remember null
+        describeWhitelistConflicts(
+            itemName,
+            finalGame,
+            findConflictingWhitelistRules(itemName, finalGame, isGroup, whitelist)
+        )
+    }
+    val whitelistBanner: @Composable () -> Unit = {
+        if (whitelistWarning != null) {
+            WhitelistWarningBanner(
+                text = "${whitelistWarning.text}. Whitelisted items always notify and override ignore rules.",
+                isError = whitelistWarning.overridesWholeRule,
+                modifier = Modifier.padding(top = 12.dp)
+            )
         }
     }
 
@@ -726,6 +773,7 @@ fun IgnoreRuleSheet(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    whitelistBanner()
                 }
             } else if (selectedGame == null) {
                 item {
@@ -837,6 +885,7 @@ fun IgnoreRuleSheet(
                         singleLine = true,
                         leadingIcon = { Icon(Icons.Default.Search, null) }
                     )
+                    whitelistBanner()
                     Spacer(Modifier.height(8.dp))
                 }
 
@@ -884,39 +933,6 @@ fun IgnoreRuleSheet(
             }
         }
 
-        val finalGame = if (selectedTypeIndex == 1) selectedGame?.trim()?.ifBlank { null } else null
-        val isGroup = selectedTypeIndex == 1 && selectedIgnoreCategory == 1
-        val sheetConflicts = remember(itemName, finalGame, isGroup, whitelist) {
-            findConflictingWhitelistRules(itemName, finalGame, isGroup, whitelist)
-        }
-        val sheetConflictWarning = formatWhitelistConflictWarning(finalGame, sheetConflicts)
-        if (sheetConflictWarning != null) {
-            Spacer(Modifier.height(12.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.errorContainer
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = "$sheetConflictWarning. Whitelisted items always notify and override ignore rules.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                }
-            }
-        }
-
         Spacer(Modifier.height(16.dp))
 
         Row(
@@ -929,7 +945,7 @@ fun IgnoreRuleSheet(
                 onClick = {
                     onConfirm(itemName.trim(), finalGame, isGroup)
                 },
-                enabled = itemName.isNotBlank() && (selectedTypeIndex == 0 || selectedGame != null)
+                enabled = itemName.isNotBlank() && hasCompleteScope
             ) {
                 Text(if (existingItem == null) "Add" else "Save")
             }

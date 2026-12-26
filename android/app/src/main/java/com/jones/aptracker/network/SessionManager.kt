@@ -47,10 +47,11 @@ object SessionManager {
         if (isLoggingOut.compareAndSet(false, true)) {
             tokenInvalidation = CoroutineScope(Dispatchers.IO).launch {
                 tokenManager.deleteToken()
-                appDatabase.clearAllTables()
                 // Hints read their sync cursor from SharedPreferences rather than Room; leaving
-                // watermarks behind makes relogin skip every pre-logout hint.
+                // watermarks behind makes relogin skip every pre-logout hint. Cleared before the
+                // tables, so dying in between costs a re-download rather than those hints.
                 HistoryRepository.clearSyncWatermarks(appContext)
+                appDatabase.clearAllTables()
                 RetrofitClient.clearHttpCache()
                 RosterCache.clear(appContext)
                 MilestonesRepository.clearCacheState(appContext)

@@ -2,6 +2,7 @@ package com.jones.aptracker.ui
 
 import com.jones.aptracker.network.WhitelistItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -51,19 +52,19 @@ class IgnoreWhitelistConflictTest {
         )
         assertEquals(listOf(starRule, singleCharRule), conflicts)
         assertEquals(
-            "Overridden by 2 Whitelist rules (e.g. '*Coin*')",
-            formatWhitelistConflictWarning("Super Mario Sunshine", conflicts)
+            WhitelistConflictWarning("Overridden by Whitelist: 2 rules (e.g. '*Coin*')", overridesWholeRule = true),
+            describeWhitelistConflicts("Blue Coin", "Super Mario Sunshine", conflicts)
         )
     }
 
     @Test
-    fun matchesExactWhitelistPartiallyOverridingWildcardIgnore() {
+    fun exactWhitelistIsAnExceptionToWildcardIgnore() {
         val exactRule = rule(1, "Blue Coin", "Super Mario Sunshine")
         val conflicts = findConflictingWhitelistRules("*Coin*", null, false, listOf(exactRule))
         assertEquals(listOf(exactRule), conflicts)
         assertEquals(
-            "Overridden by Whitelist: 'Blue Coin' (Super Mario Sunshine)",
-            formatWhitelistConflictWarning(null, conflicts)
+            WhitelistConflictWarning("Whitelist exception: 'Blue Coin' (Super Mario Sunshine)", overridesWholeRule = false),
+            describeWhitelistConflicts("*Coin*", null, conflicts)
         )
     }
 
@@ -78,8 +79,8 @@ class IgnoreWhitelistConflictTest {
         )
         assertEquals(listOf(globalRule), conflicts)
         assertEquals(
-            "Overridden by Whitelist: 'Blue Coin'",
-            formatWhitelistConflictWarning("Super Mario Sunshine", conflicts)
+            WhitelistConflictWarning("Overridden by Whitelist: 'Blue Coin'", overridesWholeRule = true),
+            describeWhitelistConflicts("Blue Coin", "Super Mario Sunshine", conflicts)
         )
     }
 
@@ -93,7 +94,7 @@ class IgnoreWhitelistConflictTest {
             whitelist
         )
         assertTrue(conflicts.isEmpty())
-        assertNull(formatWhitelistConflictWarning("Super Mario Sunshine", conflicts))
+        assertNull(describeWhitelistConflicts("Blue Coin", "Super Mario Sunshine", conflicts))
     }
 
     @Test
@@ -111,9 +112,59 @@ class IgnoreWhitelistConflictTest {
         )
         assertEquals(listOf(sameGame), conflicts)
         assertEquals(
-            "Overridden by Whitelist group: 'Coins'",
-            formatWhitelistConflictWarning("Super Mario Sunshine", conflicts)
+            WhitelistConflictWarning("Overridden by Whitelist group: 'Coins'", overridesWholeRule = true),
+            describeWhitelistConflicts("coins", "Super Mario Sunshine", conflicts)
         )
+    }
+
+    @Test
+    fun oneGameWhitelistIsAnExceptionToGlobalIgnore() {
+        val whitelist = listOf(rule(1, "Blue Coin", "Super Mario Sunshine"))
+        val conflicts = findConflictingWhitelistRules("Blue Coin", null, false, whitelist)
+        assertEquals(
+            WhitelistConflictWarning(
+                "Whitelist exception: 'Blue Coin' (Super Mario Sunshine)",
+                overridesWholeRule = false
+            ),
+            describeWhitelistConflicts("Blue Coin", null, conflicts)
+        )
+    }
+
+    @Test
+    fun broaderWildcardOverridesNarrowerOneButNotTheReverse() {
+        fun overrides(ignoreName: String, whitelistName: String): Boolean? {
+            val conflicts = findConflictingWhitelistRules(ignoreName, null, false, listOf(rule(1, whitelistName)))
+            return describeWhitelistConflicts(ignoreName, null, conflicts)?.overridesWholeRule
+        }
+        assertEquals(true, overrides("*Blue Coin*", "*Coin*"))
+        assertEquals(true, overrides("*Coin*", "*"))
+        assertEquals(true, overrides("Key *", "Key *"))
+        assertEquals(false, overrides("*Coin*", "*Blue Coin*"))
+        assertEquals(false, overrides("Key *", "Key ?"))
+    }
+
+    @Test
+    fun namesOnlyTheOverridingRulesWhenExceptionsMatchToo() {
+        val whitelist = listOf(rule(1, "Blue Coin"), rule(2, "*Coin*"))
+        val conflicts = findConflictingWhitelistRules("*Coin*", null, false, whitelist)
+        assertEquals(whitelist, conflicts)
+        assertEquals(
+            WhitelistConflictWarning("Overridden by Whitelist: '*Coin*'", overridesWholeRule = true),
+            describeWhitelistConflicts("*Coin*", null, conflicts)
+        )
+    }
+
+    @Test
+    fun globRetriesLaterPositionsAfterAPartialMatch() {
+        assertTrue(globMatches("Small Small Key", "*Small Key"))
+        assertTrue(globMatches("Key", "Key*"))
+        assertFalse(globMatches("Small Keys", "*Key"))
+        assertFalse(globMatches("Key", "Key?"))
+    }
+
+    @Test(timeout = 2_000)
+    fun repeatedStarsDoNotStallMatching() {
+        assertFalse(globMatches("Progressive Sword Upgrade", "****************!"))
     }
 
     @Test
