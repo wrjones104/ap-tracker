@@ -10,6 +10,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 > This file is generated from `backend/app/data/changelog.json`.
 
+## [1.16.1] - 2026-12-26
+
+_Hints Come Back_
+
+> **Discord Copy-Paste:**
+> ```markdown
+> # **Archipelago Alerts 1.16.1**
+>
+> • **Your hints come back when you sign in again.** Older hints could go missing after logging out and back in.
+> • **See why an ignored item still notifies you.** The Ignore List now points out when something on your Whitelist cancels a rule or makes an exception to it.
+> • **Better Cheese Tracker times.** A slot's Cheese card now shows its latest activity, the same as the Cheese Tracker website.
+>
+> GitHub: <https://github.com/wrjones104/ap-tracker/releases/latest>
+> Play Store: <https://play.google.com/store/apps/details?id=com.jones.aptracker>
+> ```
+
+> **Play Console — What's New Copy-Paste:**
+> ```markdown
+> • Older hints no longer go missing after you log out and sign back in.
+> • The Ignore List shows when a Whitelist rule cancels an ignore rule or makes an exception to it.
+> • The Cheese Tracker card shows a slot's latest activity, matching the website.
+> ```
+
+> **GitHub Release Copy-Paste:**
+> ```markdown
+> ### Fixed
+> - Logout clears the hint sync cursors, and a sync or push in flight can no longer restore them, so signing back in downloads older hints again. PR #542.
+> - Cheese card: "Last Activity" shows the newer of Cheese Tracker's last-checked and last-activity times. PR #542.
+>
+> ### Added
+> - Ignore List and rule sheet: a notice when a Whitelist rule overrides an ignore rule or is an exception to it. The item sheet warns when the item is whitelisted. PR #542.
+>
+> ### Changed
+> - Slot Details: "Last Activity" is now "Last Item Received". PR #542.
+>
+> ### Notes
+> - App-only; works with server 1.19.1 (live).
+> ```
+
+### Changed
+- **Whitelist Conflicts**: The Ignore List and its rule sheet show when a Whitelist rule cancels an ignore rule or makes an exception to it. PR #542.
+
+### Fixed
+- **Hints Come Back**: Older hints no longer go missing after logging out and signing back in. PR #542.
+- **Cheese Tracker Times**: The Cheese Tracker card shows a slot's latest activity, matching the website. PR #542.
+
+---
+
 ## [1.16.0] - 2026-12-09
 
 _Milestone Progress_
