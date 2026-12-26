@@ -9,6 +9,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.jones.aptracker.network.RetrofitClient
+import com.jones.aptracker.network.SessionManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -156,6 +157,8 @@ object HistorySyncManager {
             }
             Log.d("HistorySyncManager", "The push's items do not follow on from local history, or a sync holds it; syncing.")
         }
+        // A sync during logout could only 401 (#308).
+        if (SessionManager.logoutInProgress()) return
         syncForPush(appContext)
     }
 

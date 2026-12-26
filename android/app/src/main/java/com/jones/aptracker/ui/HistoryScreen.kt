@@ -990,6 +990,14 @@ fun HistoryDetailSheet(
                     }
                     Spacer(Modifier.height(4.dp))
 
+                    if (item.isWhitelisted) {
+                        WhitelistWarningBanner(
+                            text = "This item matches a rule on your Whitelist, which overrides your Ignore List. Remove it from your Whitelist to stop notifications.",
+                            isError = true
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+
                     if (hasGroups) {
                         itemGroups.forEach { groupName ->
                             OutlinedButton(

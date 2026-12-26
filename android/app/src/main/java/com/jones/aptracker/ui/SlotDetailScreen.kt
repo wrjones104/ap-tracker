@@ -310,7 +310,7 @@ fun SlotDetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 InfoItem(Modifier.weight(1f), "STATUS", if (slot.is_finished) "Finished" else "In Progress")
-                                InfoItem(Modifier.weight(1f), "LAST ACTIVITY", formatTimestamp(slot.last_activity))
+                                InfoItem(Modifier.weight(1f), "LAST ITEM RECEIVED", formatTimestamp(slot.last_activity))
                             }
                             InfoItem(Modifier.fillMaxWidth(), "HOST", currentRoom.host ?: "archipelago.gg")
                         }
@@ -1193,9 +1193,9 @@ fun CheeseSlotCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("LAST CHECKED", style = MaterialTheme.typography.labelSmall, color = Color.Gray, fontWeight = FontWeight.Bold)
+                            Text("LAST ACTIVITY", style = MaterialTheme.typography.labelSmall, color = Color.Gray, fontWeight = FontWeight.Bold)
                             Text(
-                                formatTimestamp(cheese.last_checked ?: cheese.last_activity),
+                                formatTimestamp(latestIsoTimestamp(cheese.last_checked, cheese.last_activity)),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.Medium
@@ -2175,6 +2175,21 @@ fun ChatMessageRow(message: ChatMessage, datapackage: RoomDatapackage? = null) {
             .padding(vertical = 2.dp),
         lineHeight = 16.sp
     )
+}
+
+internal fun latestIsoTimestamp(first: String?, second: String?): String? {
+    val a = first?.takeIf { it.isNotBlank() }
+    val b = second?.takeIf { it.isNotBlank() }
+    if (a == null) return b
+    if (b == null) return a
+    val instantA = runCatching { Instant.parse(a) }.getOrNull()
+    val instantB = runCatching { Instant.parse(b) }.getOrNull()
+    return when {
+        instantA != null && instantB != null -> if (instantA.isAfter(instantB)) a else b
+        instantA != null -> a
+        instantB != null -> b
+        else -> a
+    }
 }
 
 fun formatTimestamp(isoString: String?): String {

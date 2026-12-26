@@ -9,11 +9,14 @@ import com.jones.aptracker.network.HistoryDao
 import com.jones.aptracker.network.HistoryItemEntity
 import com.jones.aptracker.database.AppDatabase
 import com.jones.aptracker.network.RoomEntity
+import com.jones.aptracker.network.SessionManager
 import kotlinx.coroutines.flow.Flow
 import androidx.core.content.edit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 class HistoryRepository(
@@ -22,7 +25,7 @@ class HistoryRepository(
     private val hintDao: HintDao,
     private val context: android.content.Context
 ) {
-    private val prefs = context.getSharedPreferences("ap_tracker_sync_watermarks", android.content.Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(SYNC_WATERMARKS_PREFS, android.content.Context.MODE_PRIVATE)
     private val syncMutex = Mutex()
     suspend fun getHistoryForRoom(roomId: Int): List<HistoryItemEntity> {
         return historyDao.getHistoryForRoom(roomId)
@@ -142,6 +145,9 @@ class HistoryRepository(
                 try {
                     val request = com.jones.aptracker.network.HistorySyncRequest(itemWatermarks, hintWatermarks)
                     val response = apiService.syncHistory(request)
+                    // Logout wipes the tables and cursors while this runs. Rows or cursors written
+                    // after that make the next login's sync start from them and skip what is older.
+                    if (SessionManager.logoutInProgress()) return
 
                     Log.d("HISTORY_DEBUG", "Sync Loop $loopCount: ${response.new_items.size} new items, ${response.updated_hints.size} updated hints.")
 
@@ -223,6 +229,8 @@ class HistoryRepository(
                         roomsInBatch = response.updated_hints.map { it.room_db_id.toString() }.toSet(),
                         serverCursors = response.hint_watermarks
                     )
+                    // Again, for a logout that began during the database writes above.
+                    if (SessionManager.logoutInProgress()) return
                     prefs.edit {
                         response.item_watermarks.forEach { (key, value) ->
                             putString("item_watermark_$key", value.toString())
@@ -340,6 +348,8 @@ class HistoryRepository(
         )
         val hintCoverage = laterCursor(prefs.getString("hint_watermark_${payload.roomId}", null), pushCoverage)
         if (!pushPayloadApplies(payload, localMaxIdBySlot, hintCoverage)) return false
+        // As in syncHistoryBatch: nothing may be stored once logout has started wiping.
+        if (SessionManager.logoutInProgress()) return false
 
         // Only what is new to the phone: a push that arrives after a sync must not put back older
         // values (itemsToStore, hintsToStore).
@@ -474,8 +484,7 @@ class HistoryRepository(
             historyDao.deleteAllHistory()
             hintDao.deleteAllHints()
             
-            // Clear all watermarks from SharedPreferences but preserve v21 cleared flag
-            prefs.edit().clear().putBoolean("watermarks_cleared_v21", true).apply()
+            withContext(Dispatchers.IO) { clearSyncWatermarks(context) }
             Log.d("PRUNING", "Cleared all SharedPreferences watermarks.")
         } catch (e: Exception) {
             Log.e("PRUNING", "Failed to clear all history: ${e.message}", e)
@@ -514,8 +523,20 @@ class HistoryRepository(
     }
 
     companion object {
+        private const val SYNC_WATERMARKS_PREFS = "ap_tracker_sync_watermarks"
+        private const val KEY_WATERMARKS_CLEARED_V21 = "watermarks_cleared_v21"
+
         // How long a push waits for a running sync before syncing instead (applyPushPayload).
         private const val PUSH_LOCK_WAIT_MS = 1_000L
+
+        fun clearSyncWatermarks(context: android.content.Context) {
+            context.applicationContext
+                .getSharedPreferences(SYNC_WATERMARKS_PREFS, android.content.Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .putBoolean(KEY_WATERMARKS_CLEARED_V21, true)
+                .commit()
+        }
 
         @Volatile
         private var INSTANCE: HistoryRepository? = null
