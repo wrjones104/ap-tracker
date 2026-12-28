@@ -10,6 +10,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 > This file is generated from `backend/app/data/changelog.json`.
 
+## [1.19.2] - 2026-12-28
+
+_Steadier During Outages_
+
+> **GitHub Release Copy-Paste:**
+> ```markdown
+> ### Fixed
+> - Room polls are limited per host instead of by one shared limit, so a hanging host no longer delays rooms elsewhere. PR #546.
+> - After 5 failures in a row, a host is paused for 60 to 300 seconds and then retried with a single request. PR #546.
+> - A poll stops when `/api/room_status` fails instead of going on to `/api/tracker`. PR #546.
+> - Outages during room setup no longer count toward suspending the room. PR #546.
+>
+> ### Changed
+> - Timeouts, network errors, bad JSON and rate limits from room hosts are now logged. PR #546.
+>
+> ### Compatibility
+> - iOS and Android: no API, database or push changes. A room still being set up on an unreachable host stays `active` instead of becoming `suspended_stale`.
+> ```
+
+### Fixed
+- **One Host's Outage Stays Contained**: Each host has its own polling limit, and a host that keeps failing is given a break. PR #546.
+- **New Rooms Wait Out an Outage**: Setup failures caused by a host outage no longer count toward suspending a room. PR #546.
+
+---
+
 ## [1.19.1] - 2026-12-09
 
 _Logout and Milestone Fixes_
