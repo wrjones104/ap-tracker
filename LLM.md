@@ -62,6 +62,7 @@ A third client lives outside this repository: an independent developer's native 
 *   **Polling & Networking Architecture:**
     *   **Stateless HTTP Polling:** Room tracking uses HTTP GET requests to `/api/room_status/<room_uuid>` and `/api/tracker/<tracker_id>`. This stateless design accommodates Archipelago server timeouts (rooms sleep/close after 2 hours of inactivity) without maintaining fragile persistent WebSocket streams.
     *   **Adaptive Polling:** Active rooms are polled at normal intervals, while idle or stale rooms back off to save bandwidth and CPU.
+    *   **Host Resilience:** The gatekeeper fails closed on timeouts, 5xx, 429, and non-JSON 200 responses, reusing the shared `aiohttp` session with a 15-second timeout. Tracker fetches are throttled by per-host `asyncio.Semaphore` instances (`get_ap_poll_semaphore`, scoped per event loop) so one slow host cannot starve healthy ones. An in-memory per-host circuit breaker (`HostCircuitBreaker` in `poller.py`) pauses polling, setup queuing, and suspended-room healing for a host after 5 consecutive outage/429 failures with exponential cooldown backoff (60s to 300s), allowing a single half-open probe per cooldown without incrementing `failed_poll_count` or suspending rooms waiting for setup.
     *   **WebSocket DataPackage Caching:** WebSockets are used *exclusively* during room setup to fetch `DataStorage` group keys (`_read_item_name_groups_{game}`). Once fetched, group mapping data is cached in Redis / DB.
 *   **Authentication:**
     *   **Discord OAuth2:** Users log in via Discord.

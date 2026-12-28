@@ -70,11 +70,172 @@ CHEESE_DELETED_CONFIRMATIONS = 2
 CHEESE_UNLINK_LIMIT_PER_HOUR = 10
 _recent_cheese_unlinks = []
 
-# Limit concurrent requests to Archipelago API
-AP_POLL_SEMAPHORE_LIMIT = 5 
-ap_poll_semaphore = asyncio.Semaphore(AP_POLL_SEMAPHORE_LIMIT)
+# Limit concurrent requests to each Archipelago host
+AP_POLL_SEMAPHORE_LIMIT = 5
+GATEKEEPER_TIMEOUT_SECONDS = 15
+TRACKER_FETCH_TIMEOUT_SECONDS = 30
+HOST_BREAKER_FAILURE_THRESHOLD = 5
+HOST_BREAKER_INITIAL_COOLDOWN_SECONDS = 60
+HOST_BREAKER_MAX_COOLDOWN_SECONDS = 300
+HOST_BREAKER_PROBE_TIMEOUT_SECONDS = 120
 
 import threading
+
+
+def _normalize_host(hostname):
+    return (hostname or '').strip().lower()
+
+
+def _is_host_outage(status_code, payload):
+    """True for connection/timeout errors, 5xx responses, or non-dict 200 maintenance pages."""
+    return (
+        status_code == 0
+        or status_code >= 500
+        or (status_code == 200 and not isinstance(payload, dict))
+    )
+
+
+def _format_http_error(exc_obj):
+    msg = str(exc_obj)
+    return f"{type(exc_obj).__name__}: {msg}" if msg else type(exc_obj).__name__
+
+
+def get_ap_poll_semaphore(hostname):
+    """Per-host poll semaphore scoped to the current thread's running event loop."""
+    running_loop = asyncio.get_running_loop()
+    cache = getattr(thread_local_data, "ap_poll_semaphores", None)
+    if cache is None or cache[0] is not running_loop:
+        cache = (running_loop, {})
+        thread_local_data.ap_poll_semaphores = cache
+    host = _normalize_host(hostname)
+    semaphores = cache[1]
+    if host not in semaphores:
+        semaphores[host] = asyncio.Semaphore(AP_POLL_SEMAPHORE_LIMIT)
+    return semaphores[host]
+
+
+class HostCircuitBreaker:
+    """In-memory per-host circuit breaker that pauses polling for unreachable hosts."""
+
+    def __init__(
+        self,
+        failure_threshold=HOST_BREAKER_FAILURE_THRESHOLD,
+        initial_cooldown=HOST_BREAKER_INITIAL_COOLDOWN_SECONDS,
+        max_cooldown=HOST_BREAKER_MAX_COOLDOWN_SECONDS,
+        probe_timeout=HOST_BREAKER_PROBE_TIMEOUT_SECONDS,
+        clock=time.monotonic,
+    ):
+        self.failure_threshold = failure_threshold
+        self.initial_cooldown = initial_cooldown
+        self.max_cooldown = max_cooldown
+        self.probe_timeout = probe_timeout
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._hosts = {}
+
+    def _entry(self, host):
+        return self._hosts.setdefault(host, {
+            'consecutive_failures': 0,
+            'open_count': 0,
+            'retry_at': None,
+            'probe_in_flight': False,
+            'probe_started_at': None,
+        })
+
+    def acquire(self, hostname):
+        """Return 'closed', 'probe' (single half-open probe), or None while paused."""
+        host = _normalize_host(hostname)
+        if not host:
+            return 'closed'
+        with self._lock:
+            entry = self._hosts.get(host)
+            if not entry or entry['retry_at'] is None:
+                return 'closed'
+            now = self._clock()
+            if now < entry['retry_at']:
+                return None
+            if entry['probe_in_flight']:
+                started = entry['probe_started_at']
+                if started is None or (now - started) < self.probe_timeout:
+                    return None
+            entry['probe_in_flight'] = True
+            entry['probe_started_at'] = now
+            return 'probe'
+
+    def is_open(self, hostname):
+        host = _normalize_host(hostname)
+        if not host:
+            return False
+        with self._lock:
+            entry = self._hosts.get(host)
+            if not entry or entry['retry_at'] is None:
+                return False
+            now = self._clock()
+            if now < entry['retry_at']:
+                return True
+            if entry['probe_in_flight']:
+                started = entry['probe_started_at']
+                return started is not None and (now - started) < self.probe_timeout
+            return False
+
+    def record_success(self, hostname):
+        host = _normalize_host(hostname)
+        if not host:
+            return
+        with self._lock:
+            entry = self._hosts.pop(host, None)
+            if entry and (entry['open_count'] > 0 or entry['retry_at'] is not None):
+                logging.info(f"[CIRCUIT_BREAKER] Host '{host}' recovered; resuming polls.")
+
+    def record_failure(self, hostname, *, from_probe=False):
+        host = _normalize_host(hostname)
+        if not host:
+            return
+        with self._lock:
+            now = self._clock()
+            entry = self._entry(host)
+            if entry['retry_at'] is not None:
+                # Ignore late failures from requests sent before the breaker tripped.
+                if not (from_probe and entry['probe_in_flight']):
+                    return
+                entry['open_count'] += 1
+                cooldown = min(self.initial_cooldown * (2 ** (entry['open_count'] - 1)), self.max_cooldown)
+                entry['retry_at'] = now + cooldown
+                entry['probe_in_flight'] = False
+                entry['probe_started_at'] = None
+                logging.warning(
+                    f"[CIRCUIT_BREAKER] Host '{host}' probe failed; pausing polls for {cooldown}s."
+                )
+                return
+
+            entry['consecutive_failures'] += 1
+            if entry['consecutive_failures'] >= self.failure_threshold:
+                entry['open_count'] = 1
+                cooldown = self.initial_cooldown
+                entry['retry_at'] = now + cooldown
+                entry['probe_in_flight'] = False
+                entry['probe_started_at'] = None
+                logging.warning(
+                    f"[CIRCUIT_BREAKER] Host '{host}' marked down after "
+                    f"{entry['consecutive_failures']} consecutive failures; pausing polls for {cooldown}s."
+                )
+
+    def release_probe(self, hostname):
+        host = _normalize_host(hostname)
+        if not host:
+            return
+        with self._lock:
+            entry = self._hosts.get(host)
+            if entry and entry['probe_in_flight']:
+                entry['probe_in_flight'] = False
+                entry['probe_started_at'] = None
+
+    def reset(self):
+        with self._lock:
+            self._hosts.clear()
+
+
+host_breaker = HostCircuitBreaker()
 
 # Limit concurrent DB processing to prevent CPU saturation waves (thread-safe for multi-event-loop execution)
 DB_PROCESS_SEMAPHORE_LIMIT = 3
@@ -293,7 +454,7 @@ async def fetch_json(url, headers=None):
             response.raise_for_status()
             return await response.json()
     except Exception as e:
-        logging.warning(f"[HTTP_ERROR] Failed to fetch {url}: {e}")
+        logging.warning(f"[HTTP_ERROR] Failed to fetch {url}: {_format_http_error(e)}")
         return None
 
 async def fetch_cheese_tracker(url):
@@ -331,7 +492,7 @@ async def fetch_cheese_tracker(url):
                 return None, response.status, answered_by_cheese
             return payload, response.status, answered_by_cheese
     except Exception as e:
-        logging.warning(f"[HTTP_ERROR] Failed to fetch {url}: {e}")
+        logging.warning(f"[HTTP_ERROR] Failed to fetch {url}: {_format_http_error(e)}")
         return None, 0, False
 
 # =============================================================================
@@ -1905,171 +2066,197 @@ async def run_room_poll(room_info, loop):
     """Runs a single lightweight poll cycle for an already set up room."""
     db_id = room_info['db_id']
     hostname = room_info['hostname']
-    
-    # 1. Read local state from DB
-    room_data = await loop.run_in_executor(None, db_read_room_poll_state, db_id)
-    if not room_data: return
-        
-    tracker_id = room_data['tracker_id']
-    room_uuid = room_data['room_uuid']
-    last_known_activity = room_data['last_remote_activity']
-    cached_address = room_data.get('cached_full_address')
-    needs_backfill = room_data.get('needs_backfill', False)
-    has_tracked_slots = room_data.get('has_tracked_slots', False)
 
-    # Rooms cached before completion facts existed carry no 'has_all_checks'
-    # key. Mirrors the has_total_locations re-setup guard in the supervisor.
-    has_completion_facts = '"has_all_checks":' in (room_data.get('cached_players_json_str') or "")
+    access = host_breaker.acquire(hostname)
+    if access is None:
+        return
 
-    if not tracker_id: return
+    outcome_recorded = False
+    try:
+        room_data = await loop.run_in_executor(None, db_read_room_poll_state, db_id)
+        if not room_data:
+            return
 
-    # --- GATEKEEPER START ---
-    status_url = f"https://{hostname}/api/room_status/{room_uuid}"
-    status_data, status_code = await fetch_json_with_status(status_url)
+        tracker_id = room_data['tracker_id']
+        room_uuid = room_data['room_uuid']
+        last_known_activity = room_data['last_remote_activity']
+        cached_address = room_data.get('cached_full_address')
+        needs_backfill = room_data.get('needs_backfill', False)
+        has_tracked_slots = room_data.get('has_tracked_slots', False)
 
-    # Variables to track what we find
-    current_remote_activity = None
-    new_full_address = None
-    
-    # Default to TRUE (Poll) for safety. We only set to False if we prove nothing changed.
-    should_fetch_tracker = True
+        # Rooms cached before completion facts existed carry no 'has_all_checks'
+        # key. Mirrors the has_total_locations re-setup guard in the supervisor.
+        has_completion_facts = '"has_all_checks":' in (room_data.get('cached_players_json_str') or "")
 
-    if status_code == 404:
-        await loop.run_in_executor(None, db_suspend_room, db_id, "404 Not Found (Gatekeeper)")
-        return # STOP POLLING IMMEDIATELY
+        if not tracker_id:
+            return
 
-    # 2. HANDLE NETWORK FAILURE
-    if not status_data:
-        # If 404 is handled, any other 'False' means network error or non-200
-        # We fail open (poll safely) or skip. For gatekeeper, skipping is safer if we can't check status.
-        # But to be safe against "stuck" rooms, we often default to True (Poll) if check fails.
-        should_fetch_tracker = True 
-    else:
-        if status_data:
-            # We assume we can skip, then check for any reason to force a poll
-            should_fetch_tracker = False
-            
-            # Reason 1: Tracker ID Mismatch (Re-gen)
-            remote_tracker_id = status_data.get('tracker')
-            if remote_tracker_id and remote_tracker_id != tracker_id:
-                logging.info(f"[POLLER_GATE] Tracker ID mismatch for room {db_id}. Forcing poll.")
-                should_fetch_tracker = True
+        # --- GATEKEEPER START ---
+        status_url = f"https://{hostname}/api/room_status/{room_uuid}"
+        status_data, status_code = await fetch_json_with_status(
+            status_url,
+            session=get_aiohttp_session(),
+            timeout=GATEKEEPER_TIMEOUT_SECONDS,
+        )
 
-            # Reason 2: Port Mismatch
-            remote_port = status_data.get('last_port')
-            if remote_port:
-                check_address = f"{hostname}:{remote_port}"
-                if check_address != cached_address:
-                    logging.info(f"[POLLER_GATE] Port changed for Room {db_id} ({cached_address} -> {check_address}). Forcing poll.")
-                    new_full_address = check_address
-                    should_fetch_tracker = True
+        current_remote_activity = None
+        new_full_address = None
 
-            # Reason 3: Timestamp is New (or we can't read it)
-            remote_activity_str = status_data.get('last_activity')
-            if remote_activity_str:
-                try:
-                    dt_aware = parsedate_to_datetime(remote_activity_str)
-                    current_remote_activity = dt_aware.astimezone(timezone.utc).replace(tzinfo=None)
-                    
-                    # If remote is NEWER than local, we must poll.
-                    # If remote is OLDER or SAME, we don't need to poll (unless reasons 1 or 2 triggered)
-                    if not last_known_activity or current_remote_activity > last_known_activity:
-                        # Only log debug if it's purely an activity update to avoid spam
-                        if not should_fetch_tracker: 
-                            logging.debug(f"[POLLER_GATE] New activity detected for Room {db_id}.")
-                        should_fetch_tracker = True
-                except Exception as e:
-                    logging.warning(f"[POLLER_GATE] Date parse error for room {db_id}: {e}")
-                    should_fetch_tracker = True # Safety Fallback
-            else:
-                # Timestamp missing? Safety Fallback.
-                should_fetch_tracker = True
-        else:
-            # Status endpoint failed (404/500)? Safety Fallback.
+        if status_code == 404:
+            await loop.run_in_executor(None, db_suspend_room, db_id, "404 Not Found (Gatekeeper)")
+            return
+
+        if status_code == 429:
+            logging.warning(f"[HTTP_429] Rate limited on {status_url}.")
+            host_breaker.record_failure(hostname, from_probe=(access == 'probe'))
+            outcome_recorded = True
+            return
+
+        if _is_host_outage(status_code, status_data):
+            host_breaker.record_failure(hostname, from_probe=(access == 'probe'))
+            outcome_recorded = True
+            return
+
+        if status_code != 200:
+            logging.warning(f"[POLLER_GATE] Skipping room {db_id}; status endpoint returned HTTP {status_code}.")
+            return
+
+        host_breaker.record_success(hostname)
+        outcome_recorded = True
+
+        # We assume we can skip, then check for any reason to force a poll
+        should_fetch_tracker = False
+
+        # Reason 1: Tracker ID Mismatch (Re-gen)
+        remote_tracker_id = status_data.get('tracker')
+        if remote_tracker_id and remote_tracker_id != tracker_id:
+            logging.info(f"[POLLER_GATE] Tracker ID mismatch for room {db_id}. Forcing poll.")
             should_fetch_tracker = True
 
-    if needs_backfill:
-        logging.info(f"[POLLER_GATE] needs_backfill detected for Room {db_id}. Forcing poll to backfill new slots.")
-        should_fetch_tracker = True
+        # Reason 2: Port Mismatch
+        remote_port = status_data.get('last_port')
+        if remote_port:
+            check_address = f"{hostname}:{remote_port}"
+            if check_address != cached_address:
+                logging.info(f"[POLLER_GATE] Port changed for Room {db_id} ({cached_address} -> {check_address}). Forcing poll.")
+                new_full_address = check_address
+                should_fetch_tracker = True
 
-    # Reason 4: no completion facts yet. Without this a room that is already
-    # finished never sees new activity, so the gate never opens, so its check
-    # counts are never fetched -- and every goaled slot would read as unfinished
-    # under a definition that needs them. One poll is enough: 'has_all_checks'
-    # is written unconditionally once processing reaches that point, so this
-    # clears itself even on hosts that never serve player_checks_done.
-    if not has_completion_facts and has_tracked_slots:
-        logging.info(f"[POLLER_GATE] Room {db_id} has no completion facts cached. Forcing one poll to populate them.")
-        should_fetch_tracker = True
+        # Reason 3: Timestamp is New (or we can't read it)
+        remote_activity_str = status_data.get('last_activity')
+        if remote_activity_str:
+            try:
+                dt_aware = parsedate_to_datetime(remote_activity_str)
+                current_remote_activity = dt_aware.astimezone(timezone.utc).replace(tzinfo=None)
 
-    # FINAL DECISION
-    if not should_fetch_tracker:
-        return
-    # --- GATEKEEPER END ---
+                if not last_known_activity or current_remote_activity > last_known_activity:
+                    if not should_fetch_tracker:
+                        logging.debug(f"[POLLER_GATE] New activity detected for Room {db_id}.")
+                    should_fetch_tracker = True
+            except Exception as e:
+                logging.warning(f"[POLLER_GATE] Date parse error for room {db_id}: {e}")
+                should_fetch_tracker = True
+        else:
+            should_fetch_tracker = True
 
-    start_wait_time = time.time()
-    start_wait_time = time.time()
+        if needs_backfill:
+            logging.info(f"[POLLER_GATE] needs_backfill detected for Room {db_id}. Forcing poll to backfill new slots.")
+            should_fetch_tracker = True
 
-    async with ap_poll_semaphore:
-        wait_duration = time.time() - start_wait_time
-        if wait_duration > SEMAPHORE_WAIT_WARNING_THRESHOLD:
-            logging.warning(f"[HIGH_LOAD] Room {db_id} waited {wait_duration:.2f}s for semaphore.")
-            
-        # 1. FETCH THE DATA
-        tracker_data = await fetch_json(f"https://{hostname}/api/tracker/{tracker_id}")
+        # Reason 4: no completion facts yet. Without this a room that is already
+        # finished never sees new activity, so the gate never opens, so its check
+        # counts are never fetched -- and every goaled slot would read as unfinished
+        # under a definition that needs them. One poll is enough: 'has_all_checks'
+        # is written unconditionally once processing reaches that point, so this
+        # clears itself even on hosts that never serve player_checks_done.
+        if not has_completion_facts and has_tracked_slots:
+            logging.info(f"[POLLER_GATE] Room {db_id} has no completion facts cached. Forcing one poll to populate them.")
+            should_fetch_tracker = True
 
-    # 2. CHECK IF DATA EXISTS
-    if not tracker_data:
-        return
+        if not should_fetch_tracker:
+            return
+        # --- GATEKEEPER END ---
 
-    # 3. NOW CALCULATE CONNECTED SLOTS (Paste the new logic here)
-    connected_slots = set()
-    player_statuses_raw = tracker_data.get('player_status', {})
+        tracker_url = f"https://{hostname}/api/tracker/{tracker_id}"
+        start_wait_time = time.time()
 
-    if isinstance(player_statuses_raw, dict):
-        for slot_id, status in player_statuses_raw.items():
-            if status == 5:
-                connected_slots.add(int(slot_id))
-    elif isinstance(player_statuses_raw, list):
-        for entry in player_statuses_raw:
-            if isinstance(entry, dict) and entry.get('status') == 5:
-                pid = entry.get('player')
-                if pid is not None:
-                    connected_slots.add(int(pid))
+        async with get_ap_poll_semaphore(hostname):
+            wait_duration = time.time() - start_wait_time
+            if wait_duration > SEMAPHORE_WAIT_WARNING_THRESHOLD:
+                logging.warning(f"[HIGH_LOAD] Room {db_id} ({hostname}) waited {wait_duration:.2f}s for semaphore.")
 
-    # 4. PASS TO DB PROCESSOR
-    try:
-        def _throttled_db_process():
-            with db_process_semaphore:
-                return db_process_poll_data(
-                    db_id,
-                    room_uuid,
-                    tracker_data,
-                    room_data,
-                    current_remote_activity,
-                    new_full_address,
-                    list(connected_slots)
-                )
+            if host_breaker.is_open(hostname):
+                return
 
-        notifications_to_send = await loop.run_in_executor(None, _throttled_db_process)
-        
-        if notifications_to_send:
-            for user_id, data in notifications_to_send.items():
-                logging.info(f"[NOTIFY] Sending {len(data['notifications'])} notification(s) to user {user_id}")
-                tokens_data = data['tokens']
-                if isinstance(tokens_data, dict):
-                    for platform, tokens in tokens_data.items():
-                        if tokens:
-                            await send_push_notifications(data['notifications'], tokens, loop, platform=platform,
-                                                          history=data.get('history'),
-                                                          data_only_tokens=data.get('data_only_tokens'))
-                else:
-                    await send_push_notifications(data['notifications'], tokens_data, loop, platform='android',
-                                                  history=data.get('history'),
-                                                  data_only_tokens=data.get('data_only_tokens'))
+            tracker_data, tracker_status = await fetch_json_with_status(
+                tracker_url,
+                session=get_aiohttp_session(),
+                timeout=TRACKER_FETCH_TIMEOUT_SECONDS,
+            )
 
-    except Exception as e:
-        logging.error(f"[POLLER_ERROR][RoomDBID:{db_id}] Error in run_room_poll!", exc_info=True)
+        if tracker_status == 429:
+            logging.warning(f"[HTTP_429] Rate limited on {tracker_url}.")
+            host_breaker.record_failure(hostname)
+            return
+
+        if _is_host_outage(tracker_status, tracker_data):
+            logging.warning(f"[HTTP_ERROR] Failed to fetch {tracker_url}: status {tracker_status}")
+            host_breaker.record_failure(hostname)
+            return
+
+        if tracker_status != 200 or not tracker_data:
+            logging.warning(f"[HTTP_ERROR] Failed to fetch {tracker_url}: status {tracker_status}")
+            return
+
+        connected_slots = set()
+        player_statuses_raw = tracker_data.get('player_status', {})
+
+        if isinstance(player_statuses_raw, dict):
+            for slot_id, status in player_statuses_raw.items():
+                if status == 5:
+                    connected_slots.add(int(slot_id))
+        elif isinstance(player_statuses_raw, list):
+            for entry in player_statuses_raw:
+                if isinstance(entry, dict) and entry.get('status') == 5:
+                    pid = entry.get('player')
+                    if pid is not None:
+                        connected_slots.add(int(pid))
+
+        try:
+            def _throttled_db_process():
+                with db_process_semaphore:
+                    return db_process_poll_data(
+                        db_id,
+                        room_uuid,
+                        tracker_data,
+                        room_data,
+                        current_remote_activity,
+                        new_full_address,
+                        list(connected_slots)
+                    )
+
+            notifications_to_send = await loop.run_in_executor(None, _throttled_db_process)
+
+            if notifications_to_send:
+                for user_id, data in notifications_to_send.items():
+                    logging.info(f"[NOTIFY] Sending {len(data['notifications'])} notification(s) to user {user_id}")
+                    tokens_data = data['tokens']
+                    if isinstance(tokens_data, dict):
+                        for platform, tokens in tokens_data.items():
+                            if tokens:
+                                await send_push_notifications(data['notifications'], tokens, loop, platform=platform,
+                                                              history=data.get('history'),
+                                                              data_only_tokens=data.get('data_only_tokens'))
+                    else:
+                        await send_push_notifications(data['notifications'], tokens_data, loop, platform='android',
+                                                      history=data.get('history'),
+                                                      data_only_tokens=data.get('data_only_tokens'))
+
+        except Exception as e:
+            logging.error(f"[POLLER_ERROR][RoomDBID:{db_id}] Error in run_room_poll!", exc_info=True)
+    finally:
+        if access == 'probe' and not outcome_recorded:
+            host_breaker.release_probe(hostname)
 
 async def run_cheese_poll(room_info, loop):
     """
@@ -2226,18 +2413,39 @@ async def run_room_setup(room_info, loop):
     db_id = room_info['db_id']
     hostname = room_info['hostname']
     room_uuid = room_info['room_uuid']
-    
+
+    access = host_breaker.acquire(hostname)
+    if access is None:
+        return
+
     logging.info(f"[POLLER_SETUP][RoomDBID:{db_id}] Starting setup...")
-    
-    setup_data = {} 
+
+    setup_data = {}
     last_activity_dt = None
-    
+    outcome_recorded = False
+
     try:
-        room_status = await fetch_json(f"https://{hostname}/api/room_status/{room_uuid}")
-        if not room_status:
-            logging.error(f"[POLLER_SETUP_ERROR][RoomDBID:{db_id}] Failed to fetch room status.")
+        status_url = f"https://{hostname}/api/room_status/{room_uuid}"
+        room_status, status_code = await fetch_json_with_status(
+            status_url,
+            session=get_aiohttp_session(),
+            timeout=GATEKEEPER_TIMEOUT_SECONDS,
+        )
+        if status_code == 429 or _is_host_outage(status_code, room_status):
+            host_breaker.record_failure(hostname, from_probe=(access == 'probe'))
+            outcome_recorded = True
+            if access != 'probe':
+                logging.error(f"[POLLER_SETUP_ERROR][RoomDBID:{db_id}] Failed to fetch room status (HTTP {status_code}).")
+                await loop.run_in_executor(None, db_handle_setup_failure, db_id)
+            return
+
+        if status_code != 200 or not room_status:
+            logging.error(f"[POLLER_SETUP_ERROR][RoomDBID:{db_id}] Failed to fetch room status (HTTP {status_code}).")
             await loop.run_in_executor(None, db_handle_setup_failure, db_id)
             return
+
+        host_breaker.record_success(hostname)
+        outcome_recorded = True
         
         remote_activity_str = room_status.get('last_activity')
         if remote_activity_str:
@@ -2647,6 +2855,8 @@ async def run_room_setup(room_info, loop):
         logging.error(f"[POLLER_SETUP_ERROR][RoomDBID:{db_id}] Failed to commit setup data: {e}", exc_info=True)
 
     finally:
+        if access == 'probe' and not outcome_recorded:
+            host_breaker.release_probe(hostname)
         Session.remove()
 
 def collect_required_checksums(rooms):
@@ -3096,6 +3306,9 @@ async def poller_supervisor(app, loop):
                     needs_setup = (not room.is_setup) or (room.is_setup and is_missing_data) or (not has_total_locations) or is_missing_players or is_missing_cache
 
                     if needs_setup:
+                        if host_breaker.is_open(room.hostname):
+                            continue
+
                         # Exponential backoff based on failed_poll_count instead of hardcoded 10-minute delay
                         backfill_failures = getattr(room, 'failed_poll_count', 0) or 0
                         delay_seconds = min(10 * (2 ** backfill_failures), 300)
@@ -3709,15 +3922,34 @@ async def heal_suspended_rooms(loop):
         hostname = r['hostname']
         last_known = r['last_remote_activity']
 
-        status_url = f"https://{hostname}/api/room_status/{room_uuid}"
-        status_data, status_code = await fetch_json_with_status(status_url, session=session, timeout=15)
-
-        if status_code == 404:
-            logging.warning(f"[HEALING] Room {db_id} (UUID: {room_uuid}) returned 404 from status endpoint. Skipping.")
+        access = host_breaker.acquire(hostname)
+        if access is None:
             continue
 
-        if not status_data:
-            continue
+        outcome_recorded = False
+        try:
+            status_url = f"https://{hostname}/api/room_status/{room_uuid}"
+            status_data, status_code = await fetch_json_with_status(
+                status_url, session=session, timeout=GATEKEEPER_TIMEOUT_SECONDS
+            )
+
+            if status_code == 404:
+                logging.warning(f"[HEALING] Room {db_id} (UUID: {room_uuid}) returned 404 from status endpoint. Skipping.")
+                continue
+
+            if status_code == 429 or _is_host_outage(status_code, status_data):
+                host_breaker.record_failure(hostname, from_probe=(access == 'probe'))
+                outcome_recorded = True
+                continue
+
+            if status_code != 200 or not isinstance(status_data, dict):
+                continue
+
+            host_breaker.record_success(hostname)
+            outcome_recorded = True
+        finally:
+            if access == 'probe' and not outcome_recorded:
+                host_breaker.release_probe(hostname)
 
         remote_activity_str = status_data.get('last_activity')
         if not remote_activity_str:
