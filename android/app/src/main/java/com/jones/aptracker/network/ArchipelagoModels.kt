@@ -26,7 +26,9 @@ data class ApPacket(
     // Connected: every player in the multiworld, across all teams.
     @SerializedName("players") val players: List<ApNetworkPlayer>? = null,
     // Connected: slot number -> which game that slot plays.
-    @SerializedName("slot_info") val slotInfo: Map<String, ApNetworkSlot>? = null
+    @SerializedName("slot_info") val slotInfo: Map<String, ApNetworkSlot>? = null,
+    // ConnectionRefused: every reason the server turned the client away.
+    @SerializedName("errors") val errors: List<String>? = null
 )
 
 /**

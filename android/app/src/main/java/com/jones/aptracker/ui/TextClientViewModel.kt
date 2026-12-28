@@ -70,7 +70,6 @@ class TextClientViewModel : ViewModel() {
     fun connect(
         host: String,
         slotName: String,
-        game: String,
         password: String?,
         roomDbId: Int? = null,
         application: Application? = null
@@ -89,7 +88,6 @@ class TextClientViewModel : ViewModel() {
         wsManager = ArchipelagoWebSocketManager(
             host = host,
             slotName = slotName,
-            game = game,
             password = password,
             listener = object : ArchipelagoWebSocketManager.ArchipelagoEventListener {
                 override fun onStatusChanged(status: ConnectionStatus) {
