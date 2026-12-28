@@ -6,10 +6,40 @@ import com.google.gson.reflect.TypeToken
 import okhttp3.*
 import java.util.concurrent.TimeUnit
 
+private val ARCHIPELAGO_PROTOCOL_VERSION = ApVersion(major = 0, minor = 6, build = 7)
+
+/**
+ * [ApPacket.game] is blank on purpose. Archipelago holds a client that names its game to that
+ * world's required_client_version, which can be newer than the version we report. A TextOnly
+ * client may leave the game blank and only has to meet the server's general minimum. The key
+ * itself must still be sent: a Connect without it is rejected as malformed.
+ */
+internal fun textClientConnectPacket(slotName: String, password: String?) = ApPacket(
+    cmd = "Connect",
+    password = password ?: "",
+    game = "",
+    name = slotName,
+    itemsHandling = 0,
+    tags = listOf("TextOnly"),
+    uuid = java.util.UUID.randomUUID().toString(),
+    version = ARCHIPELAGO_PROTOCOL_VERSION
+)
+
+internal fun connectionRefusedMessage(errors: List<String>?, slotName: String): String {
+    if (errors.isNullOrEmpty()) return "The room refused the connection without giving a reason."
+    return errors.joinToString("\n") { error ->
+        when (error) {
+            "InvalidPassword" -> "Wrong or missing password for this room."
+            "InvalidSlot" -> "This room has no slot named $slotName. The room may have moved to a new address."
+            "IncompatibleVersion" -> "This room doesn't accept the Archipelago version this app uses."
+            else -> "The room refused the connection ($error)."
+        }
+    }
+}
+
 class ArchipelagoWebSocketManager(
     private val host: String,
     private val slotName: String,
-    private val game: String,
     private val password: String? = null,
     private val listener: ArchipelagoEventListener
 ) {
@@ -17,9 +47,16 @@ class ArchipelagoWebSocketManager(
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
-    private val ARCHIPELAGO_PROTOCOL_VERSION = ApVersion(major = 0, minor = 6, build = 7)
-
+    @Volatile
     private var webSocket: WebSocket? = null
+
+    /**
+     * Set once this connection is finished with. OkHttp keeps calling back while the socket
+     * closes, and those late events would overwrite a refusal message or interrupt the next
+     * attempt, which reports to the same screen.
+     */
+    @Volatile
+    private var closed = false
     private val gson = Gson()
     private val TAG = "AP_WebSocket"
 
@@ -65,7 +102,7 @@ class ArchipelagoWebSocketManager(
         val protocol = if (isLocalHost(host)) "ws" else "wss"
         val url = if (host.contains("://")) host else "$protocol://$host"
         
-        Log.d(TAG, "Connecting to $url as $slotName ($game)")
+        Log.d(TAG, "Connecting to $url as $slotName")
         
         val request = Request.Builder()
             .url(url)
@@ -79,16 +116,20 @@ class ArchipelagoWebSocketManager(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (closed) return
                 Log.d(TAG, "Message received: $text")
                 handleRawMessage(text)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (closed) return
                 Log.d(TAG, "WebSocket Closing: $reason")
+                disconnect()
                 listener.onStatusChanged(ConnectionStatus.DISCONNECTED)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (closed) return
                 Log.e(TAG, "WebSocket Error: ${t.message}", t)
                 val userFriendlyError = if (t is java.net.ConnectException || t.message?.contains("Failed to connect") == true) {
                     "Couldn't connect. Please make sure the room is active."
@@ -103,7 +144,8 @@ class ArchipelagoWebSocketManager(
 
     fun disconnect() {
         Log.d(TAG, "Disconnecting...")
-        webSocket?.close(1000, "User requested disconnect")
+        closed = true
+        webSocket?.close(1000, "Client disconnected")
         webSocket = null
     }
 
@@ -149,8 +191,11 @@ class ArchipelagoWebSocketManager(
                         }
                     }
                     "ConnectionRefused" -> {
-                        listener.onError("Connection Refused: ${packet.type ?: "Check your password"}")
+                        listener.onError(connectionRefusedMessage(packet.errors, slotName))
                         listener.onStatusChanged(ConnectionStatus.ERROR)
+                        // Archipelago leaves the socket open for another Connect; a retry here
+                        // opens a new one.
+                        disconnect()
                     }
                 }
             }
@@ -160,18 +205,7 @@ class ArchipelagoWebSocketManager(
     }
 
     private fun sendConnectPacket() {
-        val connectPacket = ApPacket(
-            cmd = "Connect",
-            password = password ?: "",
-            game = game,
-            name = slotName,
-            itemsHandling = 0, // Text only
-            tags = listOf("TextOnly"),
-            uuid = java.util.UUID.randomUUID().toString(),
-            version = ARCHIPELAGO_PROTOCOL_VERSION
-        )
-        
-        val json = gson.toJson(listOf(connectPacket))
+        val json = gson.toJson(listOf(textClientConnectPacket(slotName, password)))
         Log.d(TAG, "Sending Connect: $json")
         webSocket?.send(json)
     }

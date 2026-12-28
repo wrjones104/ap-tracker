@@ -556,7 +556,6 @@ fun SlotDetailScreen(
                                                 textClientViewModel.connect(
                                                     host = host,
                                                     slotName = slot.player_name,
-                                                    game = slot.game ?: "",
                                                     password = password,
                                                     roomDbId = roomDbId,
                                                     application = context.applicationContext as? android.app.Application
