@@ -1,8 +1,12 @@
 """Per-host semaphore isolation, fail-closed gatekeeper, and circuit breaker tests."""
 import asyncio
 import os
+import types
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
+
+from aiohttp import web
 
 TEST_DB_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), '..', 'test_host_resilience.db')
@@ -12,7 +16,8 @@ os.environ['FLASK_ENV'] = 'development'
 os.environ['ENCRYPTION_KEY'] = 'gL1S6v-5D0_l3ZtIox0zVwXyZ3-4VbCdeFghIjklMno='
 
 from app import create_app, Session, engine
-from app import poller
+from app import poller, utils
+from app.models import TrackedRoom
 
 
 def _remove_test_db():
@@ -175,16 +180,103 @@ class TestPerHostSemaphores(unittest.TestCase):
         self.assertIsNot(sem_1, sem_2)
 
 
+async def _start_local_server(handler):
+    """Serve `handler` on every path; returns (runner, 'http://127.0.0.1:port')."""
+    server_app = web.Application()
+    server_app.router.add_get('/{path:.*}', handler)
+    runner = web.AppRunner(server_app, shutdown_timeout=0.1)
+    await runner.setup()
+    site = web.TCPSite(runner, '127.0.0.1', 0)
+    await site.start()
+    return runner, f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+
+
+async def _hang(request):
+    await asyncio.sleep(60)
+
+
+class TestFetchJsonWithStatusLogging(unittest.TestCase):
+    """Runs against a real local server: the poller tests mock this function out."""
+
+    def _fetch(self, handler, timeout=5):
+        async def run():
+            runner, base_url = await _start_local_server(handler)
+            try:
+                return await utils.fetch_json_with_status(f"{base_url}/api/room_status/r1", timeout=timeout)
+            finally:
+                await runner.cleanup()
+
+        return asyncio.run(run())
+
+    def test_timeout_logs_the_exception_name(self):
+        with self.assertLogs(level='WARNING') as captured:
+            self.assertEqual(self._fetch(_hang, timeout=0.2), (None, 0))
+        self.assertIn('TimeoutError', '\n'.join(captured.output))
+
+    def test_html_maintenance_page_is_no_payload_and_logged(self):
+        async def maintenance(request):
+            return web.Response(text='<html>maintenance</html>', content_type='text/html')
+
+        with self.assertLogs(level='WARNING') as captured:
+            self.assertEqual(self._fetch(maintenance), (None, 200))
+        self.assertIn('No usable JSON', '\n'.join(captured.output))
+
+    def test_rate_limit_logs_retry_after(self):
+        async def rate_limited(request):
+            return web.Response(status=429, headers={'Retry-After': '37'})
+
+        with self.assertLogs(level='WARNING') as captured:
+            self.assertEqual(self._fetch(rate_limited), (None, 429))
+        self.assertIn('Retry-After: 37', '\n'.join(captured.output))
+
+
+class TestSharedSessionIsolation(unittest.TestCase):
+    def test_hanging_host_does_not_use_up_connections_for_healthy_host(self):
+        aiohttp_default_total_limit = 100
+
+        async def healthy(request):
+            return web.json_response({'tracker': 'trk-1'})
+
+        async def run():
+            hung_runner, hung_url = await _start_local_server(_hang)
+            healthy_runner, healthy_url = await _start_local_server(healthy)
+            session = poller.get_aiohttp_session()
+            hung_requests = [
+                asyncio.create_task(utils.fetch_json_with_status(hung_url, session=session, timeout=30))
+                for _ in range(aiohttp_default_total_limit + 10)
+            ]
+            try:
+                await asyncio.sleep(0.3)
+                return await utils.fetch_json_with_status(healthy_url, session=session, timeout=2)
+            finally:
+                for request in hung_requests:
+                    request.cancel()
+                await asyncio.gather(*hung_requests, return_exceptions=True)
+                await poller.close_aiohttp_session()
+                await hung_runner.cleanup()
+                await healthy_runner.cleanup()
+
+        self.assertEqual(asyncio.run(run()), ({'tracker': 'trk-1'}, 200))
+
+
 class TestPollerHostResilience(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_app()
+
+    @classmethod
+    def tearDownClass(cls):
+        engine.dispose()
+        _remove_test_db()
+
     def setUp(self):
-        self.app = create_app()
         poller.host_breaker.reset()
+        poller._global_setup_cooldowns.clear()
 
     def tearDown(self):
         poller.host_breaker.reset()
+        poller._global_setup_cooldowns.clear()
         Session.remove()
-        engine.dispose()
-        _remove_test_db()
 
     def _room_data(self, room_uuid='room-1', tracker_id='trk-1'):
         return {
@@ -203,7 +295,8 @@ class TestPollerHostResilience(unittest.TestCase):
             (0, None),
             (503, None),
             (429, None),
-            (200, "<html>maintenance</html>"),
+            (200, None),
+            (200, ["not", "a", "dict"]),
         ):
             poller.host_breaker.reset()
             with self.subTest(status_code=status_code, payload_type=type(payload).__name__):
@@ -265,7 +358,6 @@ class TestPollerHostResilience(unittest.TestCase):
         for _ in range(poller.HOST_BREAKER_FAILURE_THRESHOLD):
             poller.host_breaker.record_failure('archipelago.gg')
 
-        from datetime import datetime
         other_room_data = self._room_data()
         other_room_data['cached_full_address'] = 'selfhosted.example:12345'
         other_room_data['last_remote_activity'] = datetime(2026, 12, 28, 18, 0, 0)
@@ -361,24 +453,135 @@ class TestPollerHostResilience(unittest.TestCase):
         mock_fetch.assert_awaited_once()
         self.assertEqual(breaker._hosts['archipelago.gg']['open_count'], 2)
 
-    def test_setup_closed_outage_still_records_setup_failure(self):
-        mock_fail = MagicMock()
-        mock_fetch = AsyncMock(return_value=(None, 503))
-
+    def _run_setup(self, fetch, breaker=None, db_id=11):
         async def run():
-            loop = asyncio.get_running_loop()
             with (
-                patch.object(poller, 'db_handle_setup_failure', mock_fail),
+                patch.object(poller, 'host_breaker', breaker or poller.host_breaker),
                 patch.object(poller, 'get_aiohttp_session', return_value=MagicMock()),
-                patch.object(poller, 'fetch_json_with_status', mock_fetch),
+                patch.object(poller, 'fetch_json', AsyncMock(return_value=None)),
+                patch.object(poller, 'fetch_json_with_status', fetch),
             ):
                 await poller.run_room_setup(
-                    {'db_id': 11, 'hostname': 'selfhosted.example', 'room_uuid': 'u2'}, loop
+                    {'db_id': db_id, 'hostname': 'selfhosted.example', 'room_uuid': 'u2'},
+                    asyncio.get_running_loop(),
                 )
 
         asyncio.run(run())
-        mock_fail.assert_called_once_with(11)
-        self.assertEqual(poller.host_breaker._hosts['selfhosted.example']['consecutive_failures'], 1)
+
+    def _half_open_breaker(self, hostname):
+        clock = FakeClock()
+        breaker = poller.HostCircuitBreaker(failure_threshold=1, initial_cooldown=60, clock=clock)
+        breaker.record_failure(hostname)
+        clock.advance(60)
+        return breaker, clock
+
+    def test_outage_never_suspends_the_only_room_on_a_host(self):
+        async def static_tracker_down(url, **kwargs):
+            if '/api/room_status/' in url:
+                return {'tracker': 'trk-1'}, 200
+            return None, 503
+
+        for label, fetch in (
+            ('status_endpoint_down', AsyncMock(return_value=(None, 0))),
+            ('static_tracker_down', static_tracker_down),
+        ):
+            with self.subTest(label):
+                poller.host_breaker.reset()
+                room = TrackedRoom(room_id=label, hostname='selfhosted.example')
+                Session.add(room)
+                Session.commit()
+                room_db_id = room.id
+                Session.remove()
+
+                for _ in range(poller.HOST_BREAKER_FAILURE_THRESHOLD):
+                    self._run_setup(fetch, db_id=room_db_id)
+
+                room = Session.get(TrackedRoom, room_db_id)
+                self.assertFalse(room.is_suspended)
+                self.assertEqual(room.failed_poll_count, 0)
+                self.assertTrue(poller.host_breaker.is_open('selfhosted.example'))
+                self.assertGreater(
+                    poller._global_setup_cooldowns[room_db_id], datetime.utcnow() + timedelta(seconds=60)
+                )
+
+    def test_setup_probe_is_released_when_setup_ends_early(self):
+        for label, fetch in (
+            ('404', AsyncMock(return_value=(None, 404))),
+            ('exception', AsyncMock(side_effect=ValueError('boom'))),
+        ):
+            with self.subTest(label), patch.object(poller, 'db_handle_setup_failure', MagicMock()):
+                breaker, _ = self._half_open_breaker('selfhosted.example')
+                self._run_setup(fetch, breaker=breaker)
+                self.assertEqual(breaker.acquire('selfhosted.example'), 'probe')
+
+    def test_poll_probe_recovers_host_only_after_tracker_answers(self):
+        async def poll(breaker, tracker_response):
+            async def fetch(url, **kwargs):
+                if '/api/room_status/' in url:
+                    return {'tracker': 'trk-1', 'last_port': 12345}, 200
+                return tracker_response
+
+            with (
+                patch.object(poller, 'host_breaker', breaker),
+                patch.object(poller, 'db_read_room_poll_state', return_value=self._room_data()),
+                patch.object(poller, 'db_process_poll_data', return_value=None),
+                patch.object(poller, 'get_aiohttp_session', return_value=MagicMock()),
+                patch.object(poller, 'fetch_json_with_status', fetch),
+            ):
+                await poller.run_room_poll(
+                    {'db_id': 1, 'hostname': 'archipelago.gg'}, asyncio.get_running_loop()
+                )
+
+        breaker, clock = self._half_open_breaker('archipelago.gg')
+        asyncio.run(poll(breaker, (None, 503)))
+        clock.advance(119)
+        self.assertIsNone(breaker.acquire('archipelago.gg'), 'a failed probe must double the 60s cooldown')
+
+        clock.advance(1)
+        asyncio.run(poll(breaker, ({'player_status': []}, 200)))
+        self.assertEqual(breaker.acquire('archipelago.gg'), 'closed')
+
+    def test_supervisor_starts_cheese_poller_while_setup_is_deferred(self):
+        room = types.SimpleNamespace(
+            id=1, hostname='archipelago.gg', room_id='room-1', cheese_tracker_id='ct-1',
+            cheese_updated_at=None, tracker_id=None, game_checksums_json=None,
+            cached_players_json=None, is_setup=False, failed_poll_count=0,
+        )
+
+        async def supervise():
+            cheese_started = asyncio.Event()
+
+            async def fake_cheese_poll(room_info, loop):
+                cheese_started.set()
+
+            mock_setup = AsyncMock()
+            with (
+                patch.object(poller, 'db_get_active_rooms', return_value=[room]),
+                patch.object(poller, 'db_get_missing_checksums', return_value=set()),
+                patch.object(poller, 'heal_suspended_rooms', AsyncMock()),
+                patch.object(poller, 'run_janitor', AsyncMock()),
+                patch.object(poller, 'run_room_setup', mock_setup),
+                patch.object(poller, 'poll_cheese_with_interval', fake_cheese_poll),
+            ):
+                supervisor = asyncio.create_task(
+                    poller.poller_supervisor(self.app, asyncio.get_running_loop())
+                )
+                try:
+                    await asyncio.wait_for(cheese_started.wait(), timeout=2)
+                finally:
+                    supervisor.cancel()
+                    await asyncio.gather(supervisor, return_exceptions=True)
+            mock_setup.assert_not_awaited()
+
+        with self.subTest('host breaker open'):
+            for _ in range(poller.HOST_BREAKER_FAILURE_THRESHOLD):
+                poller.host_breaker.record_failure('archipelago.gg')
+            asyncio.run(supervise())
+
+        with self.subTest('setup cooldown running'):
+            poller.host_breaker.reset()
+            poller._global_setup_cooldowns[room.id] = datetime.utcnow() + timedelta(minutes=5)
+            asyncio.run(supervise())
 
     def test_heal_suspended_rooms_skips_open_host_and_checks_healthy_host(self):
         for _ in range(poller.HOST_BREAKER_FAILURE_THRESHOLD):

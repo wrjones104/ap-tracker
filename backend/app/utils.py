@@ -245,10 +245,18 @@ async def verify_ap_server(hostname: str, room_id: str):
         }
 
 
+def format_http_error(exc_obj):
+    """Names the exception, since str() of a TimeoutError is empty."""
+    msg = str(exc_obj)
+    return f"{type(exc_obj).__name__}: {msg}" if msg else type(exc_obj).__name__
+
+
 async def fetch_json_with_status(url, session=None, headers=None, timeout=60):
     """
     Fetches JSON and returns a tuple: (json_data, status_code).
-    Used when the status code (e.g. 404) matters for logic.
+    Used when the status code (e.g. 404) matters for logic. Never raises: a
+    request that got no response is logged and returned as (None, 0). A 404 is
+    not logged here because callers treat it as an answer.
     """
     should_close_session = False
     if not session:
@@ -265,12 +273,15 @@ async def fetch_json_with_status(url, session=None, headers=None, timeout=60):
             if status_code == 200:
                 try:
                     json_data = await response.json()
-                except Exception:
-                    # Logic: 200 OK but bad JSON is treated as "No Data" but valid connection
-                    pass
+                except Exception as e:
+                    logging.warning(f"[HTTP_ERROR] No usable JSON from {url} (HTTP 200): {format_http_error(e)}")
+            elif status_code == 429:
+                retry_after = response.headers.get("Retry-After", "unknown")
+                logging.warning(f"[HTTP_429] Rate limited on {url}. Retry-After: {retry_after}")
+            elif status_code != 404:
+                logging.warning(f"[HTTP_ERROR] Failed to fetch {url}: status {status_code}")
     except Exception as e:
-        # Network errors usually result in status_code=0
-        pass
+        logging.warning(f"[HTTP_ERROR] Failed to fetch {url}: {format_http_error(e)}")
     finally:
         if should_close_session:
             await session.close()

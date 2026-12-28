@@ -26,7 +26,7 @@ from .models import (
     User, Device, TrackedRoom, UserRoomSubscription, UserTrackedSlot,
     DatapackageCache, NotifiedItem, NotifiedHint, ThresholdGroup, ThresholdGroupItem, SlotItemCount
 )
-from .utils import get_user_agent_string, extract_ap_room_id, fetch_json_with_status, db_suspend_room, is_snoozed, SSRFProtectedTCPConnector, generate_negative_id, evaluate_finished, resolve_finished_definition, serialize_cached_checks, parse_cached_checks, serialize_index_watermarks, parse_index_watermarks, room_checksums
+from .utils import get_user_agent_string, extract_ap_room_id, fetch_json_with_status, format_http_error, db_suspend_room, is_snoozed, SSRFProtectedTCPConnector, generate_negative_id, evaluate_finished, resolve_finished_definition, serialize_cached_checks, parse_cached_checks, serialize_index_watermarks, parse_index_watermarks, room_checksums
 # Single source of truth for Cheese sync. This module used to carry its own
 # copy, which silently went stale; re-exported here because run_cheese_poll
 # and api_cheese.refresh_tracker_cache both reach for app.poller.
@@ -78,6 +78,12 @@ HOST_BREAKER_FAILURE_THRESHOLD = 5
 HOST_BREAKER_INITIAL_COOLDOWN_SECONDS = 60
 HOST_BREAKER_MAX_COOLDOWN_SECONDS = 300
 HOST_BREAKER_PROBE_TIMEOUT_SECONDS = 120
+# Setup retry delay after a host outage, which does not raise failed_poll_count
+# and so gets no backoff from it.
+SETUP_OUTAGE_RETRY_SECONDS = 120
+# Capped per host with no shared total: under aiohttp's default total of 100, one
+# hanging host can take every connection and stall the healthy ones.
+MAX_CONNECTIONS_PER_HOST = 100
 
 import threading
 
@@ -87,17 +93,12 @@ def _normalize_host(hostname):
 
 
 def _is_host_outage(status_code, payload):
-    """True for connection/timeout errors, 5xx responses, or non-dict 200 maintenance pages."""
+    """True for connection/timeout errors, 429s, 5xx responses, or non-dict 200 maintenance pages."""
     return (
-        status_code == 0
+        status_code in (0, 429)
         or status_code >= 500
         or (status_code == 200 and not isinstance(payload, dict))
     )
-
-
-def _format_http_error(exc_obj):
-    msg = str(exc_obj)
-    return f"{type(exc_obj).__name__}: {msg}" if msg else type(exc_obj).__name__
 
 
 def get_ap_poll_semaphore(hostname):
@@ -276,7 +277,9 @@ def get_aiohttp_session():
         ssl_context = ssl.create_default_context(cafile=certifi.where())
 
         thread_local_data.aiohttp_session = aiohttp.ClientSession(
-            connector=SSRFProtectedTCPConnector(ssl=ssl_context),
+            connector=SSRFProtectedTCPConnector(
+                ssl=ssl_context, limit=0, limit_per_host=MAX_CONNECTIONS_PER_HOST
+            ),
             connector_owner=True,
             headers=headers, 
             cookie_jar=aiohttp.DummyCookieJar()
@@ -454,7 +457,7 @@ async def fetch_json(url, headers=None):
             response.raise_for_status()
             return await response.json()
     except Exception as e:
-        logging.warning(f"[HTTP_ERROR] Failed to fetch {url}: {_format_http_error(e)}")
+        logging.warning(f"[HTTP_ERROR] Failed to fetch {url}: {format_http_error(e)}")
         return None
 
 async def fetch_cheese_tracker(url):
@@ -492,7 +495,7 @@ async def fetch_cheese_tracker(url):
                 return None, response.status, answered_by_cheese
             return payload, response.status, answered_by_cheese
     except Exception as e:
-        logging.warning(f"[HTTP_ERROR] Failed to fetch {url}: {_format_http_error(e)}")
+        logging.warning(f"[HTTP_ERROR] Failed to fetch {url}: {format_http_error(e)}")
         return None, 0, False
 
 # =============================================================================
@@ -2106,12 +2109,6 @@ async def run_room_poll(room_info, loop):
             await loop.run_in_executor(None, db_suspend_room, db_id, "404 Not Found (Gatekeeper)")
             return
 
-        if status_code == 429:
-            logging.warning(f"[HTTP_429] Rate limited on {status_url}.")
-            host_breaker.record_failure(hostname, from_probe=(access == 'probe'))
-            outcome_recorded = True
-            return
-
         if _is_host_outage(status_code, status_data):
             host_breaker.record_failure(hostname, from_probe=(access == 'probe'))
             outcome_recorded = True
@@ -2120,9 +2117,6 @@ async def run_room_poll(room_info, loop):
         if status_code != 200:
             logging.warning(f"[POLLER_GATE] Skipping room {db_id}; status endpoint returned HTTP {status_code}.")
             return
-
-        host_breaker.record_success(hostname)
-        outcome_recorded = True
 
         # We assume we can skip, then check for any reason to force a poll
         should_fetch_tracker = False
@@ -2174,6 +2168,8 @@ async def run_room_poll(room_info, loop):
             should_fetch_tracker = True
 
         if not should_fetch_tracker:
+            host_breaker.record_success(hostname)
+            outcome_recorded = True
             return
         # --- GATEKEEPER END ---
 
@@ -2185,7 +2181,8 @@ async def run_room_poll(room_info, loop):
             if wait_duration > SEMAPHORE_WAIT_WARNING_THRESHOLD:
                 logging.warning(f"[HIGH_LOAD] Room {db_id} ({hostname}) waited {wait_duration:.2f}s for semaphore.")
 
-            if host_breaker.is_open(hostname):
+            # is_open() is also true while a probe runs, so the probe must not bail on itself.
+            if access != 'probe' and host_breaker.is_open(hostname):
                 return
 
             tracker_data, tracker_status = await fetch_json_with_status(
@@ -2194,19 +2191,17 @@ async def run_room_poll(room_info, loop):
                 timeout=TRACKER_FETCH_TIMEOUT_SECONDS,
             )
 
-        if tracker_status == 429:
-            logging.warning(f"[HTTP_429] Rate limited on {tracker_url}.")
-            host_breaker.record_failure(hostname)
-            return
-
         if _is_host_outage(tracker_status, tracker_data):
-            logging.warning(f"[HTTP_ERROR] Failed to fetch {tracker_url}: status {tracker_status}")
-            host_breaker.record_failure(hostname)
+            host_breaker.record_failure(hostname, from_probe=(access == 'probe'))
+            outcome_recorded = True
             return
 
         if tracker_status != 200 or not tracker_data:
-            logging.warning(f"[HTTP_ERROR] Failed to fetch {tracker_url}: status {tracker_status}")
+            logging.warning(f"[POLLER] Skipping room {db_id}; no tracker data (HTTP {tracker_status}).")
             return
+
+        host_breaker.record_success(hostname)
+        outcome_recorded = True
 
         connected_slots = set()
         player_statuses_raw = tracker_data.get('player_status', {})
@@ -2405,6 +2400,14 @@ def db_read_room_poll_state(db_id):
 # SETUP LOGIC
 # =============================================================================
 
+def _defer_setup_for_outage(db_id, hostname, status_code):
+    """Retry later without db_handle_setup_failure, whose fifth call suspends the room."""
+    _global_setup_cooldowns[db_id] = datetime.utcnow() + timedelta(seconds=SETUP_OUTAGE_RETRY_SECONDS)
+    logging.warning(
+        f"[POLLER_SETUP_WARN][RoomDBID:{db_id}] Host {hostname} unavailable (HTTP {status_code}). "
+        f"Retrying setup in {SETUP_OUTAGE_RETRY_SECONDS}s."
+    )
+
 async def run_room_setup(room_info, loop):
     """
     Performs setup for a new room, including fetching static tracker data
@@ -2431,12 +2434,10 @@ async def run_room_setup(room_info, loop):
             session=get_aiohttp_session(),
             timeout=GATEKEEPER_TIMEOUT_SECONDS,
         )
-        if status_code == 429 or _is_host_outage(status_code, room_status):
+        if _is_host_outage(status_code, room_status):
             host_breaker.record_failure(hostname, from_probe=(access == 'probe'))
             outcome_recorded = True
-            if access != 'probe':
-                logging.error(f"[POLLER_SETUP_ERROR][RoomDBID:{db_id}] Failed to fetch room status (HTTP {status_code}).")
-                await loop.run_in_executor(None, db_handle_setup_failure, db_id)
+            _defer_setup_for_outage(db_id, hostname, status_code)
             return
 
         if status_code != 200 or not room_status:
@@ -2444,9 +2445,6 @@ async def run_room_setup(room_info, loop):
             await loop.run_in_executor(None, db_handle_setup_failure, db_id)
             return
 
-        host_breaker.record_success(hostname)
-        outcome_recorded = True
-        
         remote_activity_str = room_status.get('last_activity')
         if remote_activity_str:
             try:
@@ -2458,6 +2456,8 @@ async def run_room_setup(room_info, loop):
         
         new_tracker_id = room_status.get('tracker')
         if not new_tracker_id:
+            host_breaker.record_success(hostname)
+            outcome_recorded = True
             logging.warning(f"[POLLER_SETUP_WARN][RoomDBID:{db_id}] No tracker ID found in status. Cannot fetch static data.")
             await loop.run_in_executor(None, db_handle_setup_failure, db_id, last_activity_dt)
             return
@@ -2487,12 +2487,24 @@ async def run_room_setup(room_info, loop):
                         finished_slots.add(s.get('player'))
 
         static_tracker_url = f"https://{hostname}/api/static_tracker/{new_tracker_id}"
-        static_data = await fetch_json(static_tracker_url)
+        static_data, static_status = await fetch_json_with_status(
+            static_tracker_url,
+            session=get_aiohttp_session(),
+            timeout=TRACKER_FETCH_TIMEOUT_SECONDS,
+        )
+        if _is_host_outage(static_status, static_data):
+            host_breaker.record_failure(hostname, from_probe=(access == 'probe'))
+            outcome_recorded = True
+            _defer_setup_for_outage(db_id, hostname, static_status)
+            return
 
         if not static_data:
              logging.warning(f"[POLLER_SETUP_WARN][RoomDBID:{db_id}] Failed to fetch static tracker data. Aborting setup to avoid saving 0s.")
              await loop.run_in_executor(None, db_handle_setup_failure, db_id, last_activity_dt)
              return
+
+        host_breaker.record_success(hostname)
+        outcome_recorded = True
         
         totals_map = {}
         if static_data and 'player_locations_total' in static_data:
@@ -2847,7 +2859,10 @@ async def run_room_setup(room_info, loop):
     except Exception as e:
         logging.error(f"[POLLER_SETUP_ERROR][RoomDBID:{db_id}] Setup error: {e}", exc_info=True)
         await loop.run_in_executor(None, db_handle_setup_failure, db_id, last_activity_dt)
-        return 
+        return
+    finally:
+        if access == 'probe' and not outcome_recorded:
+            host_breaker.release_probe(hostname)
 
     try:
         await loop.run_in_executor(None, db_commit_setup_data, db_id, setup_data)
@@ -2855,8 +2870,6 @@ async def run_room_setup(room_info, loop):
         logging.error(f"[POLLER_SETUP_ERROR][RoomDBID:{db_id}] Failed to commit setup data: {e}", exc_info=True)
 
     finally:
-        if access == 'probe' and not outcome_recorded:
-            host_breaker.release_probe(hostname)
         Session.remove()
 
 def collect_required_checksums(rooms):
@@ -3306,18 +3319,20 @@ async def poller_supervisor(app, loop):
                     needs_setup = (not room.is_setup) or (room.is_setup and is_missing_data) or (not has_total_locations) or is_missing_players or is_missing_cache
 
                     if needs_setup:
-                        if host_breaker.is_open(room.hostname):
-                            continue
-
                         # Exponential backoff based on failed_poll_count instead of hardcoded 10-minute delay
                         backfill_failures = getattr(room, 'failed_poll_count', 0) or 0
                         delay_seconds = min(10 * (2 ** backfill_failures), 300)
                         
                         cooldown_until = _global_setup_cooldowns.get(room.id)
-                        if cooldown_until and now < cooldown_until:
-                            continue
+                        # No `continue` here: the Cheese task below runs whatever the AP host is doing.
+                        setup_deferred = (
+                            host_breaker.is_open(room.hostname)
+                            or (cooldown_until and now < cooldown_until)
+                        )
 
-                        if room.id not in running_tasks and room.id not in rooms_in_setup:
+                        if setup_deferred:
+                            logging.debug(f"[SUPERVISOR] Setup for room {room.id} deferred.")
+                        elif room.id not in running_tasks and room.id not in rooms_in_setup:
                             logging.info(f"[SUPERVISOR] Queuing room {room.id} for setup (Failures: {backfill_failures}, Retry in {delay_seconds}s).")
                             rooms_in_setup.add(room.id)
                             _global_setup_cooldowns[room.id] = now + timedelta(seconds=delay_seconds)
@@ -3937,7 +3952,7 @@ async def heal_suspended_rooms(loop):
                 logging.warning(f"[HEALING] Room {db_id} (UUID: {room_uuid}) returned 404 from status endpoint. Skipping.")
                 continue
 
-            if status_code == 429 or _is_host_outage(status_code, status_data):
+            if _is_host_outage(status_code, status_data):
                 host_breaker.record_failure(hostname, from_probe=(access == 'probe'))
                 outcome_recorded = True
                 continue
