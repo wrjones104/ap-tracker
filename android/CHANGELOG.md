@@ -10,6 +10,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 > This file is generated from `backend/app/data/changelog.json`.
 
+## [1.16.2] - 2026-12-28
+
+_Text Client Fixes_
+
+> **Discord Copy-Paste:**
+> ```markdown
+> # **Archipelago Alerts 1.16.2**
+>
+> • **The Text Client connects to more games.** Slots in some games, like Terraria Beta, could never connect. Now they can.
+> • **Error messages tell you what's really wrong.** The Text Client used to say "Check your password" every time a room turned it away, even if the room had no password.
+> • **Trouble at archipelago.gg won't hold up your other rooms.** Rooms hosted somewhere else keep updating on time.
+>
+> GitHub: <https://github.com/wrjones104/ap-tracker/releases/latest>
+> Play Store: <https://play.google.com/store/apps/details?id=com.jones.aptracker>
+> ```
+
+> **Play Console — What's New Copy-Paste:**
+> ```markdown
+> • The Text Client now connects to slots in games that need a newer Archipelago version, such as Terraria Beta.
+> • When a room turns the Text Client away, you see the real reason instead of "Check your password" every time.
+> ```
+
+> **GitHub Release Copy-Paste:**
+> ```markdown
+> ### Fixed
+> - Text Client: `Connect` sends a blank `game`, so a world's `required_client_version` no longer refuses the app. Only the server's general minimum applies. PR #548.
+> - Text Client: `ConnectionRefused` reasons are read and shown. Every refusal used to say "Check your password". PR #548.
+> - Text Client: a refused connection is closed, so a later network drop can't replace the message and a retry isn't interrupted. PR #548.
+>
+> ### Internal
+> - Android Gradle Plugin 9.5.3.
+>
+> ### Notes
+> - No server changes needed; released alongside server 1.19.2.
+> ```
+
+### Fixed
+- **Text Client Connects to More Games**: The Text Client connects to slots in games that need a newer Archipelago version, such as Terraria Beta. PR #548.
+- **Clearer Connection Errors**: A refused connection shows the room's real reason, and the message stays put when you retry or switch apps. PR #548.
+
+---
+
 ## [1.16.1] - 2026-12-26
 
 _Hints Come Back_

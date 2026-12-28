@@ -1,6 +1,42 @@
 {
   "app_releases": [
     {
+      "version": "1.16.2",
+      "component": "app",
+      "component_label": "App",
+      "release_date": "2026-12-28",
+      "title": "Text Client Fixes",
+      "highlights": [
+        {
+          "title": "Text Client Connects to More Games",
+          "description": "The Text Client now connects to slots in games that need a newer Archipelago version, such as Terraria Beta."
+        },
+        {
+          "title": "Clearer Connection Errors",
+          "description": "When a room turns the Text Client away, the app shows the real reason instead of always blaming the password."
+        }
+      ],
+      "categories": {
+        "features": [],
+        "improvements": [],
+        "fixes": [
+          {
+            "title": "Text Client Connects to More Games",
+            "description": "The Text Client connects to slots in games that need a newer Archipelago version, such as Terraria Beta. PR #548."
+          },
+          {
+            "title": "Clearer Connection Errors",
+            "description": "A refused connection shows the room's real reason, and the message stays put when you retry or switch apps. PR #548."
+          }
+        ]
+      },
+      "release_notes": {
+        "discord": "# **Archipelago Alerts 1.16.2**\n\n• **The Text Client connects to more games.** Slots in some games, like Terraria Beta, could never connect. Now they can.\n• **Error messages tell you what's really wrong.** The Text Client used to say \"Check your password\" every time a room turned it away, even if the room had no password.\n• **Trouble at archipelago.gg won't hold up your other rooms.** Rooms hosted somewhere else keep updating on time.\n\nGitHub: <https://github.com/wrjones104/ap-tracker/releases/latest>\nPlay Store: <https://play.google.com/store/apps/details?id=com.jones.aptracker>",
+        "play_store": "• The Text Client now connects to slots in games that need a newer Archipelago version, such as Terraria Beta.\n• When a room turns the Text Client away, you see the real reason instead of \"Check your password\" every time.",
+        "github": "### Fixed\n- Text Client: `Connect` sends a blank `game`, so a world's `required_client_version` no longer refuses the app. Only the server's general minimum applies. PR #548.\n- Text Client: `ConnectionRefused` reasons are read and shown. Every refusal used to say \"Check your password\". PR #548.\n- Text Client: a refused connection is closed, so a later network drop can't replace the message and a retry isn't interrupted. PR #548.\n\n### Internal\n- Android Gradle Plugin 9.5.3.\n\n### Notes\n- No server changes needed; released alongside server 1.19.2."
+      }
+    },
+    {
       "version": "1.16.1",
       "component": "app",
       "component_label": "App",
@@ -1364,6 +1400,42 @@
     }
   ],
   "server_releases": [
+    {
+      "version": "1.19.2",
+      "component": "server",
+      "component_label": "Server",
+      "release_date": "2026-12-28",
+      "title": "Steadier During Outages",
+      "highlights": [
+        {
+          "title": "One Host's Outage Stays Contained",
+          "description": "When a host like archipelago.gg goes down, rooms on other hosts keep updating on time."
+        },
+        {
+          "title": "New Rooms Wait Out an Outage",
+          "description": "A room added while its host is down keeps retrying instead of being suspended."
+        }
+      ],
+      "categories": {
+        "features": [],
+        "improvements": [],
+        "fixes": [
+          {
+            "title": "One Host's Outage Stays Contained",
+            "description": "Each host has its own polling limit, and a host that keeps failing is given a break. PR #546."
+          },
+          {
+            "title": "New Rooms Wait Out an Outage",
+            "description": "Setup failures caused by a host outage no longer count toward suspending a room. PR #546."
+          }
+        ]
+      },
+      "release_notes": {
+        "discord": "",
+        "play_store": "",
+        "github": "### Fixed\n- Room polls are limited per host instead of by one shared limit, so a hanging host no longer delays rooms elsewhere. PR #546.\n- After 5 failures in a row, a host is paused for 60 to 300 seconds and then retried with a single request. PR #546.\n- A poll stops when `/api/room_status` fails instead of going on to `/api/tracker`. PR #546.\n- Outages during room setup no longer count toward suspending the room. PR #546.\n\n### Changed\n- Timeouts, network errors, bad JSON and rate limits from room hosts are now logged. PR #546.\n\n### Compatibility\n- iOS and Android: no API, database or push changes. A room still being set up on an unreachable host stays `active` instead of becoming `suspended_stale`."
+      }
+    },
     {
       "version": "1.19.1",
       "component": "server",
