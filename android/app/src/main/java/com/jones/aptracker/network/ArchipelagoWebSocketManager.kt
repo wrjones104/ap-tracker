@@ -47,7 +47,16 @@ class ArchipelagoWebSocketManager(
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
+    @Volatile
     private var webSocket: WebSocket? = null
+
+    /**
+     * Set once this connection is finished with. OkHttp keeps calling back while the socket
+     * closes, and those late events would overwrite a refusal message or interrupt the next
+     * attempt, which reports to the same screen.
+     */
+    @Volatile
+    private var closed = false
     private val gson = Gson()
     private val TAG = "AP_WebSocket"
 
@@ -107,16 +116,20 @@ class ArchipelagoWebSocketManager(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (closed) return
                 Log.d(TAG, "Message received: $text")
                 handleRawMessage(text)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (closed) return
                 Log.d(TAG, "WebSocket Closing: $reason")
+                disconnect()
                 listener.onStatusChanged(ConnectionStatus.DISCONNECTED)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (closed) return
                 Log.e(TAG, "WebSocket Error: ${t.message}", t)
                 val userFriendlyError = if (t is java.net.ConnectException || t.message?.contains("Failed to connect") == true) {
                     "Couldn't connect. Please make sure the room is active."
@@ -131,7 +144,8 @@ class ArchipelagoWebSocketManager(
 
     fun disconnect() {
         Log.d(TAG, "Disconnecting...")
-        webSocket?.close(1000, "User requested disconnect")
+        closed = true
+        webSocket?.close(1000, "Client disconnected")
         webSocket = null
     }
 
@@ -179,6 +193,9 @@ class ArchipelagoWebSocketManager(
                     "ConnectionRefused" -> {
                         listener.onError(connectionRefusedMessage(packet.errors, slotName))
                         listener.onStatusChanged(ConnectionStatus.ERROR)
+                        // Archipelago leaves the socket open for another Connect; a retry here
+                        // opens a new one.
+                        disconnect()
                     }
                 }
             }

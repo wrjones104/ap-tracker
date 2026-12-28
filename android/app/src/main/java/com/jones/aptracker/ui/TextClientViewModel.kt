@@ -76,6 +76,7 @@ class TextClientViewModel : ViewModel() {
     ) {
         wsManager?.disconnect()
         datapackageJob?.cancel()
+        _error.value = null
 
         connectedRoomDbId = roomDbId
         if (application != null && datapackageRepo == null) {

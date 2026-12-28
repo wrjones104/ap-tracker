@@ -25,6 +25,9 @@ class TextClientHandshakeTest {
 
         assertTrue("Archipelago rejects a Connect with no game key", sent.has("game"))
         assertEquals("", sent["game"].asString)
+        assertTrue("Archipelago rejects a Connect with no password key", sent.has("password"))
+        assertEquals("", sent["password"].asString)
+        assertEquals(0, sent["items_handling"].asInt)
         assertEquals(listOf("TextOnly"), sent["tags"].asJsonArray.map { it.asString })
         assertEquals(slotName, sent["name"].asString)
     }
